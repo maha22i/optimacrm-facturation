@@ -1122,11 +1122,18 @@ export async function getContratsForExport({ type_contrat, statut, search, inclu
       cl.raison_sociale AS client_raison_sociale,
       cl.numero_client AS client_code,
       cl.email_principal AS client_email,
+      cl.telephone_principal AS client_telephone,
       (SELECT COALESCE(SUM(
         CASE WHEN lg.actif THEN lg.quantite * lg.prix_unitaire_ht * (1 - lg.remise_pourcentage / 100) ELSE 0 END
       ), 0) FROM contrat_lignes lg WHERE lg.contrat_id = c.id) AS montant_ht,
       (SELECT string_agg(DISTINCT cm2.modele || ' (' || cm2.numero_serie || ')', ', ')
-       FROM contrat_machines cm2 WHERE cm2.contrat_id = c.id AND cm2.actif = true) AS machines_resume
+       FROM contrat_machines cm2 WHERE cm2.contrat_id = c.id AND cm2.actif = true) AS machines_resume,
+      (SELECT COUNT(*)::int FROM contrat_machines cm3 WHERE cm3.contrat_id = c.id AND cm3.actif = true) AS nb_machines,
+      (SELECT COALESCE(json_object_agg(cfg.cle, v.valeur), '{}'::json)
+       FROM champs_personnalises_valeurs v
+       JOIN champs_personnalises_config cfg ON cfg.id = v.config_id
+       WHERE cfg.entite = 'CONTRAT' AND cfg.actif = true AND v.entite_id = c.id
+         AND v.valeur IS NOT NULL AND v.valeur <> '') AS champs_perso
      FROM contrats c
      JOIN clients cl ON cl.id = c.client_id
      ${where}
@@ -1143,7 +1150,38 @@ export async function getContratsForExport({ type_contrat, statut, search, inclu
 
   if (includeLignes) {
     const lignesRes = await query(
-      `SELECT * FROM contrat_lignes WHERE contrat_id = ANY($1) ORDER BY contrat_id, ordre`,
+      `SELECT l.*,
+         m.numero_serie AS machine_numero_serie,
+         m.modele AS machine_modele,
+         m.marque AS machine_marque,
+         m.designation AS machine_designation,
+         m.cout_copie_nb AS machine_cout_copie_nb,
+         m.cout_copie_couleur AS machine_cout_copie_couleur,
+         m.cout_copie_t1 AS machine_cout_copie_t1,
+         m.cout_copie_t2 AS machine_cout_copie_t2,
+         m.cout_copie_t3 AS machine_cout_copie_t3,
+         m.volume_forfait_nb AS machine_volume_forfait_nb,
+         m.volume_forfait_couleur AS machine_volume_forfait_couleur,
+         m.volume_forfait_t1 AS machine_volume_forfait_t1,
+         m.volume_forfait_t2 AS machine_volume_forfait_t2,
+         m.compteur_initial_nb AS machine_compteur_initial_nb,
+         m.compteur_initial_couleur AS machine_compteur_initial_couleur,
+         m.dernier_compteur_nb AS machine_dernier_compteur_nb,
+         m.dernier_compteur_couleur AS machine_dernier_compteur_couleur,
+         m.date_dernier_releve AS machine_date_dernier_releve,
+         m.identifiant_lot AS machine_identifiant_lot,
+         m.est_principale AS machine_est_principale,
+         m.lot_role_fichier AS machine_lot_role_fichier,
+         m.service_connectic AS machine_service_connectic,
+         m.service_collecteur AS machine_service_collecteur,
+         m.service_divers AS machine_service_divers,
+         m.service_autre AS machine_service_autre,
+         m.services AS machine_services,
+         m.actif AS machine_actif
+       FROM contrat_lignes l
+       LEFT JOIN contrat_machines m ON m.id = l.machine_id
+       WHERE l.contrat_id = ANY($1)
+       ORDER BY l.contrat_id, l.ordre, l.id`,
       [contratIds],
     );
     lignes = lignesRes.rows;
