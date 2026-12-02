@@ -164,6 +164,7 @@ export async function envoyerDevisEmail(req, res, next) {
       // Bouton de signature ajouté automatiquement (sauf si le commercial a déjà
       // inséré le lien dans le corps via {{lien_signature}})
       lienSignature: corpsFinal.includes(lienSignature) ? null : lienSignature,
+      userId: req.user.id,
     });
 
     await devisService.envoyerDevis(devis.id, req.user.id, { destinataire });

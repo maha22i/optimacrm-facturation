@@ -66,7 +66,7 @@ export default function FacturesTypeListTab({ typeContrat }: Props) {
 
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [allIdsSelected, setAllIdsSelected] = useState(false);
-  const [bulkLoading, setBulkLoading] = useState<'valider' | 'telecharger' | 'envoyer' | 'supprimer' | null>(null);
+  const [bulkLoading, setBulkLoading] = useState<'valider' | 'telecharger' | 'envoyer' | 'annuler' | 'supprimer' | null>(null);
   const [showEnvoiModal, setShowEnvoiModal] = useState(false);
   const [envoiSujet, setEnvoiSujet] = useState('');
   const [envoiCorps, setEnvoiCorps] = useState('');
@@ -144,6 +144,8 @@ export default function FacturesTypeListTab({ typeContrat }: Props) {
   const someAreValidee = allIdsSelected || selectedEnvoyables.length > 0;
   const selectedSansEmail = selectedEnvoyables.filter(f => !f.client_email);
   const selectedAvecEmail = selectedEnvoyables.filter(f => !!f.client_email);
+  const selectedAnnulables = selectedFactures.filter(f => f.statut !== 'Annulée');
+  const someAreAnnulable = allIdsSelected ? statutFilter !== 'Annulée' : selectedAnnulables.length > 0;
   const selectedSupprimables = selectedFactures.filter(f => ['Brouillon', 'Annulée'].includes(f.statut));
   const someAreSupprimable = allIdsSelected || selectedSupprimables.length > 0;
 
@@ -218,6 +220,21 @@ export default function FacturesTypeListTab({ typeContrat }: Props) {
       const { envoyees, erreurs } = res.data;
       setToast({ message: erreurs.length > 0 ? `${envoyees} envoyée(s), ${erreurs.length} en erreur` : `${envoyees} facture(s) envoyée(s) par email`, type: erreurs.length > 0 ? 'error' : 'success' });
       setSelectedIds([]); fetchFactures(pagination.page);
+    } catch (err: unknown) {
+      setToast({ message: err instanceof Error ? err.message : 'Erreur', type: 'error' });
+    } finally { setBulkLoading(null); }
+  };
+
+  const handleBulkCancel = async () => {
+    if (!someAreAnnulable) return;
+    const nb = allIdsSelected ? selectedIds.length : selectedAnnulables.length;
+    if (!confirm(`Annuler ${nb} facture(s) ? Les factures déjà annulées seront ignorées et la facturation des contrats concernés reviendra à la période précédente.`)) return;
+    setBulkLoading('annuler');
+    try {
+      const res = await api.post<ApiResponse<{ annulees: number; ignorees: number; erreurs: { id: number; message: string }[] }>>('/factures/annuler-lot', { ids: selectedIds });
+      const { annulees, erreurs } = res.data;
+      setToast({ message: erreurs.length > 0 ? `${annulees} annulée(s), ${erreurs.length} en erreur` : `${annulees} facture(s) annulée(s)`, type: erreurs.length > 0 ? 'error' : 'success' });
+      setSelectedIds([]); setAllIdsSelected(false); fetchFactures(pagination.page);
     } catch (err: unknown) {
       setToast({ message: err instanceof Error ? err.message : 'Erreur', type: 'error' });
     } finally { setBulkLoading(null); }
@@ -351,6 +368,13 @@ export default function FacturesTypeListTab({ typeContrat }: Props) {
                 {bulkLoading === 'envoyer' ? <span className="animate-spin h-4 w-4 border-2 border-white border-t-transparent rounded-full" /> :
                   <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M21.75 6.75v10.5a2.25 2.25 0 0 1-2.25 2.25h-15a2.25 2.25 0 0 1-2.25-2.25V6.75m19.5 0A2.25 2.25 0 0 0 19.5 4.5h-15a2.25 2.25 0 0 0-2.25 2.25m19.5 0v.243a2.25 2.25 0 0 1-1.07 1.916l-7.5 4.615a2.25 2.25 0 0 1-2.36 0L3.32 8.91a2.25 2.25 0 0 1-1.07-1.916V6.75" /></svg>}
                 Envoyer par email
+              </button>
+              <button onClick={handleBulkCancel} disabled={bulkLoading !== null || !someAreAnnulable}
+                title={!someAreAnnulable ? 'Toutes les factures sélectionnées sont déjà annulées' : ''}
+                className="inline-flex items-center gap-2 rounded-xl bg-amber-500 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-600 disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer">
+                {bulkLoading === 'annuler' ? <span className="animate-spin h-4 w-4 border-2 border-white border-t-transparent rounded-full" /> :
+                  <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="m9.75 9.75 4.5 4.5m0-4.5-4.5 4.5M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z" /></svg>}
+                Annuler la sélection
               </button>
               {canDeleteFactures && (
               <button onClick={handleBulkDelete} disabled={bulkLoading !== null || !someAreSupprimable}

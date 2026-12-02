@@ -19,13 +19,14 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
 
         <div className="relative z-10 max-w-lg auth-slide-right">
           {/* Logo */}
-          <div className="flex items-center gap-3 mb-10">
-            <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-blue-400 to-blue-600 flex items-center justify-center shadow-lg shadow-blue-500/25">
-              <svg className="w-6 h-6 text-white" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" />
-              </svg>
-            </div>
-            <span className="text-2xl font-bold text-white tracking-tight">OptimaCRM</span>
+          <div className="mb-10">
+            <img
+              src="/logo-optimacrm-light.png"
+              alt="OptimaCRM"
+              className="h-10 w-auto"
+              width={192}
+              height={40}
+            />
           </div>
 
           {/* Titre principal */}
@@ -93,28 +94,40 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
       </div>
 
       {/* Right panel - Form */}
-      <div className="flex-1 flex items-center justify-center p-6 sm:p-12 bg-white relative">
+      <div className="relative flex flex-1 items-center justify-center overflow-hidden bg-slate-50 p-6 sm:p-10 xl:p-14">
+        {/* Soft ambient background */}
+        <div className="pointer-events-none absolute -left-20 top-[-120px] h-72 w-72 rounded-full bg-blue-200/40 blur-3xl" />
+        <div className="pointer-events-none absolute -right-16 bottom-[-100px] h-72 w-72 rounded-full bg-indigo-200/40 blur-3xl" />
+
         {/* Subtle pattern */}
         <div
-          className="absolute inset-0 opacity-[0.02]"
+          className="absolute inset-0 opacity-[0.03]"
           style={{
             backgroundImage: 'radial-gradient(circle at 1px 1px, #94a3b8 1px, transparent 0)',
-            backgroundSize: '32px 32px',
+            backgroundSize: '30px 30px',
           }}
         />
 
-        <div className="w-full max-w-[420px] relative z-10">
+        <div className="relative z-10 w-full max-w-[500px]">
           {/* Logo mobile */}
-          <div className="lg:hidden flex items-center gap-2.5 mb-10">
-            <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-blue-500 to-blue-600 flex items-center justify-center shadow-md shadow-blue-500/20">
-              <svg className="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75z" />
-              </svg>
-            </div>
-            <span className="text-xl font-bold text-gray-900 tracking-tight">OptimaCRM</span>
+          <div className="mb-8 flex justify-center lg:hidden">
+            <img
+              src="/logo-optimacrm.png"
+              alt="OptimaCRM"
+              className="h-9 w-auto"
+              width={172}
+              height={36}
+            />
           </div>
 
-          {children}
+          <div className="rounded-3xl border border-slate-200/70 bg-white/95 p-6 shadow-[0_25px_70px_-35px_rgba(15,23,42,0.45)] backdrop-blur-sm sm:p-8">
+            <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-blue-100 bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700">
+              <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
+              Espace sécurisé
+            </div>
+
+            {children}
+          </div>
         </div>
       </div>
     </div>

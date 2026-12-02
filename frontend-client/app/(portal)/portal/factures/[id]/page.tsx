@@ -5,7 +5,7 @@ import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import type { ApiResponse, FactureDetail } from '@/lib/types';
-import { formatDate, formatMontant } from '@/lib/utils';
+import { formatDate, formatMontant, formatMontantLigne } from '@/lib/utils';
 import { Card, BackLink, StatusBadge, DownloadIcon, BRAND_LINK, BRAND_GRADIENT, BRAND_SHADOW } from '@/components/ui';
 
 export default function FactureDetailPage() {
@@ -85,8 +85,8 @@ export default function FactureDetailPage() {
                     <tr key={i} className="border-b border-gray-50 last:border-0">
                       <td className="px-5 py-3 text-gray-900">{l.designation}</td>
                       <td className="px-5 py-3 text-right text-gray-600">{l.quantite}</td>
-                      <td className="px-5 py-3 text-right text-gray-600">{formatMontant(l.prix_unitaire)}</td>
-                      <td className="px-5 py-3 text-right font-medium text-gray-900">{formatMontant(l.total_ht)}</td>
+                      <td className="px-5 py-3 text-right text-gray-600">{formatMontantLigne(l.prix_unitaire)}</td>
+                      <td className="px-5 py-3 text-right font-medium text-gray-900">{formatMontantLigne(l.total_ht)}</td>
                     </tr>
                   ))}
                 </tbody>

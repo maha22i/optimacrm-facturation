@@ -1,6 +1,6 @@
 export type PermissionKey =
   | 'dashboard' | 'activity_logs' | 'users_manage'
-  | 'clients_read' | 'clients_write' | 'clients_import'
+  | 'clients_read' | 'clients_write' | 'clients_import' | 'clients_renumber'
   | 'devis_read' | 'devis_write'
   | 'factures_read' | 'factures_write'
   | 'contrats_read' | 'contrats_write' | 'contrats_import' | 'contrats_renumber'
@@ -24,10 +24,10 @@ export type DeletePermissionKey =
   | 'config_delete';
 
 /** Actions manuelles hors suppression, soumises au même verrou que les `*_delete`. */
-export type SensitivePermissionKey = DeletePermissionKey | 'contrats_renumber';
+export type SensitivePermissionKey = DeletePermissionKey | 'contrats_renumber' | 'clients_renumber';
 
 export function isDeletePermission(key: string): key is SensitivePermissionKey {
-  return key.endsWith('_delete') || key === 'contrats_renumber';
+  return key.endsWith('_delete') || key === 'contrats_renumber' || key === 'clients_renumber';
 }
 
 export type UserRole = 'admin' | 'user' | 'admin_technique' | 'technicien' | 'super_admin' | 'client';
@@ -41,6 +41,7 @@ export interface User {
   is_active: boolean;
   client_id?: number | null;
   permissions?: PermissionKey[];
+  mfa_enabled?: boolean;
   /**
    * Modules optionnels désactivés pour le tenant de cet utilisateur.
    * Sémantique opt-out : une clé absente ou différente de `false` = module
@@ -517,6 +518,11 @@ export interface SocieteConfig {
   updated_by: string | null;
 }
 
+export type SocieteEntete = Pick<SocieteConfig,
+  'raison_sociale' | 'adresse_ligne1' | 'adresse_ligne2' | 'code_postal' | 'ville' | 'pays' |
+  'telephone' | 'email_contact' | 'site_web' | 'logo_url' | 'couleur_principale' |
+  'siret' | 'tva_intracommunautaire'>;
+
 // ---------------------------------------------------------------------------
 // Email Config
 // ---------------------------------------------------------------------------
@@ -540,6 +546,16 @@ export interface EmailConfig {
   derniere_verification: string | null;
   created_at: string;
   updated_at: string;
+}
+
+/** Compte OAuth personnel (Google / Microsoft) pour l'envoi de factures/devis. */
+export interface UserEmailAccount {
+  id: string;
+  provider: 'google' | 'microsoft';
+  email: string;
+  send_enabled: boolean;
+  connected_at: string;
+  token_expires_at: string | null;
 }
 
 export interface EmailLog {
@@ -686,6 +702,10 @@ export interface ContratLigne {
   catalogue_produit_id: number | null;
   actif: boolean;
   inclus_abonnement?: boolean;
+  /** Ligne copieur générée depuis une machine : lecture seule, suit la machine. */
+  est_auto?: boolean;
+  machine_id?: number | null;
+  machine_numero_serie?: string | null;
 }
 
 export interface ContratMachine {
@@ -707,12 +727,16 @@ export interface ContratMachine {
   dernier_compteur_nb: number;
   dernier_compteur_couleur: number;
   date_dernier_releve: string | null;
-  service_connectic: number;
-  service_collecteur: number;
-  service_divers: number;
-  service_autre: number;
+  /** Services associés libres, montant HT par période de facturation. */
+  services: ServiceMachine[];
   actif: boolean;
   catalogue_produit_id: number | null;
+  identifiant_lot?: string | null;
+}
+
+export interface ServiceMachine {
+  libelle: string;
+  montant: number;
 }
 
 export interface Contrat {
@@ -764,8 +788,11 @@ export interface Contrat {
   client_email?: string;
   client_mode_paiement?: string;
   client_delai_paiement?: string;
+  client_telephone?: string | null;
   montant_ht?: number;
   machines_resume?: string;
+  nb_machines?: number;
+  champs_perso?: Record<string, string>;
 }
 
 export interface ContratDetail extends Contrat {
@@ -837,8 +864,8 @@ export interface AlertesRenouvellement {
 export interface ContratStats {
   total_actifs: number;
   par_type: Record<TypeContrat, number>;
-  a_facturer_ce_mois: number;
-  echeance_3_mois: number;
+  ca_mensuel_telephonie: number;
+  ca_mensuel_copieur: number;
   ca_recurrent_mensuel: number;
 }
 
@@ -1786,7 +1813,9 @@ export interface TicketPlanifiable {
 export type TenantStatut = 'actif' | 'suspendu' | 'inactif';
 
 export interface TenantStats {
+  /** Équipe du tenant uniquement, hors comptes de l'espace client. */
   users: number;
+  comptes_portail: number;
   clients: number;
   factures: number;
 }
@@ -1813,10 +1842,58 @@ export interface TenantUser {
   role: UserRole;
   is_active: boolean;
   last_login_at: string | null;
+  created_at?: string;
+}
+
+/** Compte plateforme (role super_admin, sans tenant). */
+export interface SuperAdminAccount {
+  id: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  is_active: boolean;
+  mfa_enabled: boolean;
+  mfa_enabled_at: string | null;
+  last_login_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** SMTP de la plateforme (super-admin). Mot de passe toujours masqué. */
+export interface PlatformEmailConfig {
+  smtp_host: string | null;
+  smtp_port: number;
+  smtp_secure: boolean;
+  smtp_user: string | null;
+  smtp_password: string;
+  smtp_from_name: string | null;
+  smtp_from_email: string | null;
+  reply_to_email: string | null;
+  est_configure: boolean;
+  derniere_verification: string | null;
+  updated_at: string;
+}
+
+export interface TenantPortalAccount {
+  id: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  is_active: boolean;
+  last_login_at: string | null;
+  must_change_password: boolean;
+  temp_password_expires_at: string | null;
+  created_at: string;
+  client_id: number | null;
+  numero_client: string | null;
+  client_raison_sociale: string | null;
 }
 
 export interface TenantDetail extends TenantWithStats {
+  portail_url: string;
+  /** Équipe du tenant (rôles internes), sans les comptes de l'espace client. */
   users: TenantUser[];
+  comptes_portail: TenantPortalAccount[];
 }
 
 // Répartition des factures par statut : clés = valeurs de `factures.statut`

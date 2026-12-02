@@ -25,7 +25,9 @@ export function SocieteProvider({ children }: { children: ReactNode }) {
       return;
     }
     try {
-      const res = await api.get<ApiResponse<SocieteConfig>>('/parametres/societe');
+      // L'en-tête (logo, couleur) est lisible par tout utilisateur du tenant.
+      // La configuration complète reste réservée à la permission parametres_societe.
+      const res = await api.get<ApiResponse<SocieteConfig>>('/parametres/societe/entete');
       setConfig(res.data);
     } catch {
       setConfig(null);

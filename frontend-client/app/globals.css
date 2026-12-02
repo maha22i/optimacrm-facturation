@@ -1,13 +1,38 @@
 @import "tailwindcss";
 
 :root {
-  /* Couleur de marque par défaut (avant chargement du branding société) */
-  --brand: #4f46e5;
-  --brand-dark: #392f9e;
-  --brand-darker: #241d6b;
-  --brand-light: #eef0fd;
-  --brand-ring: rgba(79, 70, 229, 0.16);
-  --brand-shadow: rgba(79, 70, 229, 0.32);
+  /* Couleur de marque par défaut — bleu logo OptimaCRM */
+  --brand: #2563eb;
+  --brand-dark: #1d4ed8;
+  --brand-darker: #1e3a8a;
+  --brand-light: #eff6ff;
+  --brand-ring: rgba(37, 99, 235, 0.16);
+  --brand-shadow: rgba(37, 99, 235, 0.32);
+}
+
+/*
+ * Identité visuelle des pages d'authentification. Valeurs par défaut =
+ * palette OptimaCRM d'origine ; AuthShell les surcharge avec les couleurs du
+ * tenant (computeAuthVars).
+ */
+.auth-theme {
+  --auth-primary: var(--color-blue-600);
+  --auth-primary-hover: var(--color-blue-700);
+  --auth-accent: var(--color-teal-500);
+  --auth-focus: var(--color-blue-500);
+  --auth-soft: var(--color-blue-100);
+  --auth-tint-1: var(--color-blue-50);
+  --auth-tint-2: var(--color-teal-50);
+  --auth-halo-1: var(--color-blue-200);
+  --auth-halo-2: var(--color-teal-200);
+  --auth-glow-1: var(--color-blue-600);
+  --auth-glow-2: var(--color-teal-400);
+  --auth-glow-3: var(--color-cyan-400);
+  --auth-hero-from: var(--color-blue-300);
+  --auth-hero-via: var(--color-cyan-300);
+  --auth-hero-to: var(--color-teal-300);
+  --auth-panel: #0a1220;
+  --auth-shadow-deep: var(--color-blue-950);
 }
 
 * {
@@ -34,7 +59,7 @@
 }
 
 ::selection {
-  background-color: #6366f1;
+  background-color: #2563eb;
   color: white;
 }
 

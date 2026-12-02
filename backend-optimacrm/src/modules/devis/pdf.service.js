@@ -2,6 +2,8 @@ import { getDevisById } from './devis.service.js';
 import { query } from '../../config/database.js';
 import { bucket, isFirebaseReady } from '../../config/firebase.js';
 import puppeteer from 'puppeteer';
+import { applyPdfTheme } from '../../utils/pdfTheme.js';
+import { formatMontantLigne } from '../../utils/numberParser.js';
 
 function formatDate(date) {
   if (!date) return '—';
@@ -28,12 +30,19 @@ function formatQte(val) {
 }
 
 function formatPU(val) {
-  if (!val) return '';
+  if (val === null || val === undefined || val === '') return '';
   const n = parseFloat(val);
-  const dec = n < 1 && n > 0 ? 4 : 2;
+  if (!Number.isFinite(n)) return '';
+  if (n === 0) return '0,00 €';
+  // Jusqu'à 10 décimales pour les coûts copie (0,0045…), sinon 2.
+  let decimals = 2;
+  if (Math.abs(n) < 1) {
+    const frac = n.toFixed(10).replace(/0+$/, '').split('.')[1] || '';
+    decimals = Math.min(10, Math.max(2, frac.length));
+  }
   return n.toLocaleString('fr-FR', {
-    minimumFractionDigits: dec,
-    maximumFractionDigits: dec,
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
   }) + ' €';
 }
 
@@ -188,7 +197,7 @@ function generateDevisHTML(devisData, lignes, societe, logoBase64) {
         <td style="padding:8px 10px;text-align:center;font-size:10px;vertical-align:top;border-bottom:1px solid #f3f0ff;color:#1a1a2e;">${formatQte(l.quantite)}${l.unite ? ' ' + escapeHtml(l.unite) : ''}</td>
         <td style="padding:8px 10px;text-align:right;font-size:10px;vertical-align:top;border-bottom:1px solid #f3f0ff;color:#1a1a2e;">${formatPU(l.prix_unitaire_ht)}</td>
         <td style="padding:8px 10px;text-align:center;font-size:10px;vertical-align:top;border-bottom:1px solid #f3f0ff;">${remStr}</td>
-        <td style="padding:8px 10px;text-align:right;font-weight:600;font-size:10px;vertical-align:top;border-bottom:1px solid #f3f0ff;color:#1a1a2e;">${formatMontant(l.montant_ht)}</td>
+        <td style="padding:8px 10px;text-align:right;font-weight:600;font-size:10px;vertical-align:top;border-bottom:1px solid #f3f0ff;color:#1a1a2e;">${formatMontantLigne(l.montant_ht)}</td>
       </tr>`;
     });
     return html;
@@ -467,12 +476,12 @@ export async function generateDevisPdf(devisId) {
     logoBase64 = await fetchLogoAsBase64(societe.logo_url);
   }
 
-  const html = generateDevisHTML(
+  const html = applyPdfTheme(generateDevisHTML(
     devisData,
     lignesPourPdf(devisData),
     societe,
     logoBase64,
-  );
+  ), societe.couleur_principale);
 
   let browser;
   try {

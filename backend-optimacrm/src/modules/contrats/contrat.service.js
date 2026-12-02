@@ -5,6 +5,13 @@ import { MODULES } from '../../config/activityModules.js';
 import { getValeurs as getChampsPersoValeurs, saveValeurs as saveChampsPersoValeurs } from '../champs-config/champsConfig.service.js';
 import { planifierAugmentation } from './augmentationAnnuelle.service.js';
 import {
+  synchroniserLignesMachines,
+  planifierLignesMachines,
+  appliquerPlanEnMemoire,
+  normaliserServices,
+  servicesDeMachine,
+} from './lignesMachine.service.js';
+import {
   calculerRenouvellement,
   estTypeConcerne as estTypeRenouvelable,
   recalculerRenouvellement,
@@ -135,6 +142,57 @@ async function replanifierAugmentation(contratId) {
   );
 }
 
+const CHAMPS_DECIMAUX_MACHINE = [
+  'cout_copie_nb', 'cout_copie_couleur', 'cout_copie_t1', 'cout_copie_t2', 'cout_copie_t3',
+  'service_connectic', 'service_collecteur', 'service_divers', 'service_autre',
+];
+const CHAMPS_ENTIERS_MACHINE = [
+  'volume_forfait_nb', 'volume_forfait_couleur', 'volume_forfait_t1', 'volume_forfait_t2',
+  'dernier_compteur_nb', 'dernier_compteur_couleur',
+];
+
+/** Saisie FR ou EN (« 0,0045 », « 4 500 ») → nombre ; vide ou illisible → 0. */
+function versNombre(valeur) {
+  if (typeof valeur === 'number') return Number.isFinite(valeur) ? valeur : 0;
+  if (valeur === null || valeur === undefined) return valeur;
+  const n = parseFloat(String(valeur).replace(/[\s\u00a0\u202f]/g, '').replace(',', '.'));
+  return Number.isFinite(n) ? n : 0;
+}
+
+function normaliserNombresMachine(data) {
+  const sortie = { ...data };
+  for (const champ of CHAMPS_DECIMAUX_MACHINE) {
+    if (sortie[champ] !== undefined) sortie[champ] = versNombre(sortie[champ]);
+  }
+  for (const champ of CHAMPS_ENTIERS_MACHINE) {
+    if (sortie[champ] !== undefined && sortie[champ] !== null) sortie[champ] = Math.round(versNombre(sortie[champ]));
+  }
+  return sortie;
+}
+
+const COLONNES_SERVICES_HISTORIQUES = ['service_connectic', 'service_collecteur', 'service_divers', 'service_autre'];
+
+/**
+ * Machine prête à écrire. Quand la fiche envoie sa liste de services, elle
+ * remplace les colonnes historiques (remises à 0) : la liste reçue contient
+ * déjà leurs valeurs, sous le libellé de leur ligne.
+ */
+function preparerMachine(donnees) {
+  const data = normaliserNombresMachine(donnees);
+  if (data.services === undefined) return data;
+
+  data.services = normaliserServices(data.services);
+  const sansNom = data.services.find(s => s.libelle === '');
+  if (sansNom) {
+    const machine = data.numero_serie ? ` sur la machine ${data.numero_serie}` : '';
+    throw ApiError.badRequest(`Service sans nom (${sansNom.montant} €)${machine} : renseignez son nom.`);
+  }
+  for (const champ of COLONNES_SERVICES_HISTORIQUES) data[champ] = 0;
+  return data;
+}
+
+const servicesJson = data => JSON.stringify(data.services ?? []);
+
 function buildUpdateQuery(data, allowedFields) {
   const sets = [];
   const vals = [];
@@ -263,11 +321,19 @@ export async function listContrats({ page = 1, limit = 20, type_contrat, statut,
     `SELECT ${CONTRAT_FIELDS},
       cl.raison_sociale AS client_raison_sociale,
       cl.numero_client AS client_code,
+      cl.email_principal AS client_email,
+      cl.telephone_principal AS client_telephone,
       (SELECT COALESCE(SUM(
         CASE WHEN lg.actif THEN lg.quantite * lg.prix_unitaire_ht * (1 - lg.remise_pourcentage / 100) ELSE 0 END
       ), 0) FROM contrat_lignes lg WHERE lg.contrat_id = c.id) AS montant_ht,
       (SELECT string_agg(DISTINCT cm2.modele || ' (' || cm2.numero_serie || ')', ', ')
-       FROM contrat_machines cm2 WHERE cm2.contrat_id = c.id AND cm2.actif = true) AS machines_resume
+       FROM contrat_machines cm2 WHERE cm2.contrat_id = c.id AND cm2.actif = true) AS machines_resume,
+      (SELECT COUNT(*)::int FROM contrat_machines cm3 WHERE cm3.contrat_id = c.id AND cm3.actif = true) AS nb_machines,
+      (SELECT COALESCE(json_object_agg(cfg.cle, v.valeur), '{}'::json)
+       FROM champs_personnalises_valeurs v
+       JOIN champs_personnalises_config cfg ON cfg.id = v.config_id
+       WHERE cfg.entite = 'CONTRAT' AND cfg.actif = true AND v.entite_id = c.id
+         AND v.valeur IS NOT NULL AND v.valeur <> '') AS champs_perso
      FROM contrats c
      JOIN clients cl ON cl.id = c.client_id
      ${where}
@@ -306,14 +372,20 @@ export async function getContratById(id) {
   );
   if (contratRes.rows.length === 0) throw ApiError.notFound('Contrat non trouvé');
 
-  const lignesRes = await query('SELECT * FROM contrat_lignes WHERE contrat_id = $1 ORDER BY ordre, id', [id]);
+  const lignesRes = await query(
+    `SELECT l.*, m.numero_serie AS machine_numero_serie
+     FROM contrat_lignes l
+     LEFT JOIN contrat_machines m ON m.id = l.machine_id
+     WHERE l.contrat_id = $1 ORDER BY l.ordre, l.id`,
+    [id],
+  );
   const machinesRes = await query('SELECT * FROM contrat_machines WHERE contrat_id = $1 ORDER BY id', [id]);
   const champsPerso = await getChampsPersoValeurs('CONTRAT', id).catch(() => []);
 
   return {
     ...contratRes.rows[0],
     lignes: lignesRes.rows,
-    machines: machinesRes.rows,
+    machines: machinesRes.rows.map(m => ({ ...m, services: servicesDeMachine(m) })),
     champs_personnalises: champsPerso,
   };
 }
@@ -417,6 +489,8 @@ export async function createContrat(data) {
     if (data.lignes && data.lignes.length > 0) {
       for (let idx = 0; idx < data.lignes.length; idx++) {
         const l = data.lignes[idx];
+        // Régénérées depuis les machines par la synchronisation ci-dessous.
+        if (l.est_auto) continue;
         await client.query(
           `INSERT INTO contrat_lignes (
             contrat_id, ordre, categorie_ligne, reference, designation, complement_info,
@@ -441,7 +515,8 @@ export async function createContrat(data) {
     }
 
     if (data.machines && data.machines.length > 0) {
-      for (const m of data.machines) {
+      for (const brute of data.machines) {
+        const m = preparerMachine(brute);
         await client.query(
           `INSERT INTO contrat_machines (
             contrat_id, numero_serie, modele, marque, designation,
@@ -449,8 +524,8 @@ export async function createContrat(data) {
             volume_forfait_nb, volume_forfait_couleur, volume_forfait_t1, volume_forfait_t2,
             dernier_compteur_nb, dernier_compteur_couleur, date_dernier_releve,
             service_connectic, service_collecteur, service_divers, service_autre,
-            actif, catalogue_produit_id
-          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
+            actif, catalogue_produit_id, services
+          ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
           [
             contrat.id,
             m.numero_serie,
@@ -475,10 +550,13 @@ export async function createContrat(data) {
             m.service_autre ?? 0,
             m.actif ?? true,
             m.catalogue_produit_id || null,
+            servicesJson(m),
           ],
         );
       }
     }
+
+    await synchroniserLignesMachines(contrat.id, { db: client });
 
     if (ownConnection) await client.query('COMMIT');
 
@@ -680,17 +758,37 @@ export async function addLigne(contratId, data) {
   return result.rows[0];
 }
 
+async function lireLigneAuto(contratId, ligneId) {
+  const { rows: [ligne] } = await query(
+    `SELECT l.est_auto, m.numero_serie AS machine_numero_serie
+     FROM contrat_lignes l LEFT JOIN contrat_machines m ON m.id = l.machine_id
+     WHERE l.id = $1 AND l.contrat_id = $2`,
+    [ligneId, contratId],
+  );
+  return ligne?.est_auto ? ligne : null;
+}
+
+const messageLigneAuto = ligne =>
+  `Ligne calculée depuis la machine ${ligne.machine_numero_serie || 'du contrat'} : modifiez la machine`;
+
 export async function updateLigne(contratId, ligneId, data) {
   await ensureContratExists(contratId);
 
-  const allowedFields = [
-    'ordre', 'categorie_ligne', 'reference', 'designation', 'complement_info',
-    'quantite', 'prix_unitaire_ht', 'remise_pourcentage', 'taux_tva',
-    'catalogue_produit_id', 'actif',
-  ];
+  const ligneAuto = await lireLigneAuto(contratId, ligneId);
+  // Les valeurs d'une ligne générée appartiennent à sa machine : seuls l'ordre
+  // et le complément d'information restent modifiables.
+  const allowedFields = ligneAuto
+    ? ['ordre', 'complement_info']
+    : [
+      'ordre', 'categorie_ligne', 'reference', 'designation', 'complement_info',
+      'quantite', 'prix_unitaire_ht', 'remise_pourcentage', 'taux_tva',
+      'catalogue_produit_id', 'actif',
+    ];
 
   const { sets, vals, nextIndex } = buildUpdateQuery(data, allowedFields);
-  if (sets.length === 0) throw ApiError.badRequest('Aucun champ à mettre à jour');
+  if (sets.length === 0) {
+    throw ApiError.badRequest(ligneAuto ? messageLigneAuto(ligneAuto) : 'Aucun champ à mettre à jour');
+  }
 
   sets.push('updated_at = NOW()');
   vals.push(ligneId, contratId);
@@ -706,6 +804,9 @@ export async function updateLigne(contratId, ligneId, data) {
 }
 
 export async function deleteLigne(contratId, ligneId) {
+  const ligneAuto = await lireLigneAuto(contratId, ligneId);
+  if (ligneAuto) throw ApiError.badRequest(messageLigneAuto(ligneAuto));
+
   const result = await query(
     `DELETE FROM contrat_lignes WHERE id = $1 AND contrat_id = $2
      RETURNING id, designation, categorie_ligne, quantite, prix_unitaire_ht`,
@@ -720,8 +821,13 @@ export async function deleteLigne(contratId, ligneId) {
 // MACHINES
 // ---------------------------------------------------------------------------
 
-export async function addMachine(contratId, data) {
+// La synchronisation des lignes générées s'exécute dans la même transaction que
+// l'opération machine : celle de la requête HTTP (tenantMiddleware) ou du
+// contexte runWithTenantContext.
+
+export async function addMachine(contratId, donnees) {
   await ensureContratExists(contratId);
+  const data = preparerMachine(donnees);
 
   const result = await query(
     `INSERT INTO contrat_machines (
@@ -730,8 +836,8 @@ export async function addMachine(contratId, data) {
       volume_forfait_nb, volume_forfait_couleur, volume_forfait_t1, volume_forfait_t2,
       dernier_compteur_nb, dernier_compteur_couleur, date_dernier_releve,
       service_connectic, service_collecteur, service_divers, service_autre,
-      actif, catalogue_produit_id
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23) RETURNING *`,
+      actif, catalogue_produit_id, services
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24) RETURNING *`,
     [
       contratId,
       data.numero_serie,
@@ -756,15 +862,19 @@ export async function addMachine(contratId, data) {
       data.service_autre ?? 0,
       data.actif ?? true,
       data.catalogue_produit_id || null,
+      servicesJson(data),
     ],
   );
 
+  await synchroniserLignesMachines(contratId);
   await query('UPDATE contrats SET updated_at = NOW() WHERE id = $1', [contratId]);
   return result.rows[0];
 }
 
-export async function updateMachine(contratId, machineId, data) {
+export async function updateMachine(contratId, machineId, donnees) {
   await ensureContratExists(contratId);
+  const data = preparerMachine(donnees);
+  if (data.services !== undefined) data.services = servicesJson(data);
 
   const allowedFields = [
     'numero_serie', 'modele', 'marque', 'designation',
@@ -772,7 +882,7 @@ export async function updateMachine(contratId, machineId, data) {
     'volume_forfait_nb', 'volume_forfait_couleur', 'volume_forfait_t1', 'volume_forfait_t2',
     'dernier_compteur_nb', 'dernier_compteur_couleur', 'date_dernier_releve',
     'service_connectic', 'service_collecteur', 'service_divers', 'service_autre',
-    'actif', 'catalogue_produit_id',
+    'actif', 'catalogue_produit_id', 'services',
   ];
 
   const { sets, vals, nextIndex } = buildUpdateQuery(data, allowedFields);
@@ -787,19 +897,34 @@ export async function updateMachine(contratId, machineId, data) {
   );
 
   if (result.rows.length === 0) throw ApiError.notFound('Machine non trouvée');
+  await synchroniserLignesMachines(contratId);
   await query('UPDATE contrats SET updated_at = NOW() WHERE id = $1', [contratId]);
   return result.rows[0];
 }
 
 export async function deleteMachine(contratId, machineId) {
+  // Les lignes générées partent avec la machine (ON DELETE CASCADE) ; la
+  // synchronisation recalcule ensuite le lot, dont la principale peut changer.
   const result = await query(
     `DELETE FROM contrat_machines WHERE id = $1 AND contrat_id = $2
      RETURNING id, numero_serie, designation, modele`,
     [machineId, contratId],
   );
   if (result.rows.length === 0) throw ApiError.notFound('Machine non trouvée');
+  await synchroniserLignesMachines(contratId);
   await query('UPDATE contrats SET updated_at = NOW() WHERE id = $1', [contratId]);
   return result.rows[0];
+}
+
+/**
+ * Aperçu des lignes d'un contrat copieur non enregistré : applique la règle
+ * machine → lignes sur l'état du formulaire. Les machines et les lignes
+ * portent une clé (`cle`) propre au formulaire, renvoyée telle quelle.
+ */
+export function apercuLignesMachines({ machines = [], lignes = [] } = {}) {
+  const machinesNorm = machines.map(m => ({ ...preparerMachine(m), cle: m.cle }));
+  const plan = planifierLignesMachines(machinesNorm, lignes);
+  return appliquerPlanEnMemoire(lignes, plan);
 }
 
 /** Numéro d'un contrat, pour libeller une entrée de journal sans le recharger. */
@@ -813,37 +938,53 @@ export async function getNumeroContrat(contratId) {
 // ---------------------------------------------------------------------------
 
 export async function getStats() {
-  const now = new Date();
-  const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-  const in3Months = new Date(now.getFullYear(), now.getMonth() + 3, now.getDate());
-
   const totalRes = await query(`SELECT COUNT(*)::int AS total FROM contrats WHERE statut = 'Actif' AND deleted_at IS NULL`);
   const parTypeRes = await query(`
     SELECT type_contrat, COUNT(*)::int AS count
     FROM contrats WHERE statut = 'Actif' AND deleted_at IS NULL
     GROUP BY type_contrat
   `);
-  const factureRes = await query(
-    `SELECT COUNT(*)::int AS total FROM contrats
-     WHERE statut = 'Actif' AND deleted_at IS NULL AND date_prochaine_facture <= $1`,
-    [endOfMonth.toISOString().split('T')[0]],
-  );
-  // Sur les copieurs, date_renouvellement porte la prochaine échéance réelle
-  // (reconductions comprises) ; date_echeance reste la fin de période initiale,
-  // souvent déjà passée. Repli sur elle pour les types sans calcul.
-  const echeanceRes = await query(
-    `SELECT COUNT(*)::int AS total FROM contrats
-     WHERE statut = 'Actif' AND deleted_at IS NULL
-       AND COALESCE(date_renouvellement, date_echeance) <= $1`,
-    [in3Months.toISOString().split('T')[0]],
-  );
+  // Montant récurrent d'une facture, ramené au mois, calculé comme le moteur
+  // de facturation : les copieurs sont facturés sur leurs machines (forfaits
+  // N&B / couleur + services, les contrat_lignes n'y sont qu'indicatives),
+  // les autres types sur leurs lignes hors « Hors Forfait ». FTC inclus.
+  // Exclus car variables : dépassements et copies au compteur ; ECT reversée.
   const caRes = await query(`
-    SELECT COALESCE(SUM(
-      CASE WHEN lg.actif THEN lg.quantite * lg.prix_unitaire_ht * (1 - lg.remise_pourcentage / 100) ELSE 0 END
-    ), 0) AS total_ht
-    FROM contrat_lignes lg
-    JOIN contrats c ON c.id = lg.contrat_id
-    WHERE c.statut = 'Actif' AND c.deleted_at IS NULL
+    WITH montants AS (
+      SELECT c.type_contrat,
+        CASE c.periodicite
+          WHEN 'Bimestriel' THEN 2 WHEN 'Trimestriel' THEN 3
+          WHEN 'Semestriel' THEN 6 WHEN 'Annuel' THEN 12 ELSE 1
+        END AS mois,
+        COALESCE(c.ftc, 0) + CASE WHEN c.type_contrat = 'Copieur' THEN (
+          SELECT COALESCE(SUM(
+              CASE WHEN COALESCE(m.volume_forfait_nb, 0) > 0
+                THEN m.volume_forfait_nb * COALESCE(m.cout_copie_nb, 0) ELSE 0 END
+            + CASE WHEN COALESCE(m.volume_forfait_couleur, 0) > 0
+                THEN m.volume_forfait_couleur * COALESCE(m.cout_copie_couleur, 0) ELSE 0 END
+            + COALESCE(m.service_connectic, 0) + COALESCE(m.service_collecteur, 0)
+            + COALESCE(m.service_divers, 0) + COALESCE(m.service_autre, 0)
+            + COALESCE((
+                SELECT SUM((s->>'montant')::numeric)
+                FROM jsonb_array_elements(m.services) s
+                WHERE (s->>'montant')::numeric > 0
+              ), 0)
+          ), 0)
+          FROM contrat_machines m WHERE m.contrat_id = c.id AND m.actif = true
+        ) ELSE (
+          SELECT COALESCE(SUM(
+            COALESCE(NULLIF(lg.quantite, 0), 1) * lg.prix_unitaire_ht * (1 - COALESCE(lg.remise_pourcentage, 0) / 100)
+          ), 0)
+          FROM contrat_lignes lg
+          WHERE lg.contrat_id = c.id AND lg.actif = true
+            AND lg.categorie_ligne IS DISTINCT FROM 'Hors Forfait'
+        ) END AS montant_periode
+      FROM contrats c
+      WHERE c.statut IN ('Actif', 'actif') AND c.deleted_at IS NULL
+    )
+    SELECT type_contrat, ROUND(SUM(montant_periode / mois), 2) AS ca_mensuel
+    FROM montants
+    GROUP BY type_contrat
   `);
 
   const par_type = { Copieur: 0, Telephonie: 0, Informatique: 0, Securite: 0 };
@@ -851,12 +992,20 @@ export async function getStats() {
     par_type[row.type_contrat] = row.count;
   }
 
+  const ca_mensuel_par_type = { Copieur: 0, Telephonie: 0, Informatique: 0, Securite: 0 };
+  for (const row of caRes.rows) {
+    ca_mensuel_par_type[row.type_contrat] = parseFloat(row.ca_mensuel) || 0;
+  }
+  const ca_recurrent_mensuel = Math.round(
+    Object.values(ca_mensuel_par_type).reduce((s, v) => s + v, 0) * 100,
+  ) / 100;
+
   return {
     total_actifs: totalRes.rows[0].total,
     par_type,
-    a_facturer_ce_mois: factureRes.rows[0].total,
-    echeance_3_mois: echeanceRes.rows[0].total,
-    ca_recurrent_mensuel: parseFloat(caRes.rows[0].total_ht) || 0,
+    ca_mensuel_telephonie: ca_mensuel_par_type.Telephonie,
+    ca_mensuel_copieur: ca_mensuel_par_type.Copieur,
+    ca_recurrent_mensuel,
   };
 }
 
@@ -903,6 +1052,7 @@ export async function duplicateContrat(id) {
       taux_tva: l.taux_tva,
       catalogue_produit_id: l.catalogue_produit_id,
       actif: l.actif,
+      est_auto: l.est_auto,
     })),
     machines: original.machines.map(m => ({
       numero_serie: m.numero_serie,
@@ -918,10 +1068,7 @@ export async function duplicateContrat(id) {
       volume_forfait_couleur: m.volume_forfait_couleur,
       volume_forfait_t1: m.volume_forfait_t1,
       volume_forfait_t2: m.volume_forfait_t2,
-      service_connectic: m.service_connectic,
-      service_collecteur: m.service_collecteur,
-      service_divers: m.service_divers,
-      service_autre: m.service_autre,
+      services: m.services,
       actif: m.actif,
       catalogue_produit_id: m.catalogue_produit_id,
     })),

@@ -1,9 +1,9 @@
 import { Router } from 'express';
-import { authenticate } from '../../middleware/authenticate.js';
+import { authenticateClient } from '../../middleware/authenticate.js';
 import { tenantMiddleware } from '../../middleware/tenantContext.js';
 import { validate } from '../../middleware/validate.js';
 import { createRateLimiter } from '../../middleware/rateLimit.js';
-import { requireClientRole, clientContext } from './clientPortal.middleware.js';
+import { requireClientRole, clientContext, requirePasswordChanged } from './clientPortal.middleware.js';
 import * as ctrl from './clientPortal.controller.js';
 
 const router = Router();
@@ -60,8 +60,17 @@ router.post(
   ctrl.resetPassword,
 );
 
+// Identité visuelle d'un tenant (logo, couleur, raison sociale) pour habiller
+// les pages de connexion. Public par nature : appelé avant toute session.
+const publicBrandingLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 100,
+  message: 'Trop de requêtes. Réessayez dans quelques minutes.',
+});
+router.get('/public/branding/:slug', publicBrandingLimiter, ctrl.getPublicBranding);
+
 // ── Toutes les routes suivantes exigent un user authentifié de rôle client ──
-router.use(authenticate);
+router.use(authenticateClient);
 router.use(requireClientRole);
 router.use(tenantMiddleware);
 router.use(clientContext);
@@ -80,6 +89,10 @@ router.put(
 // Branding (logo + couleur de la société, pour habiller le portail)
 router.get('/branding', ctrl.getBranding);
 
+// Seuls le profil, le changement de mot de passe et le branding ci-dessus
+// restent accessibles avec un mot de passe temporaire.
+router.use(requirePasswordChanged);
+
 // Types de contrats du client (pour menu adaptatif)
 router.get('/contract-types', ctrl.getContractTypes);
 
@@ -90,6 +103,11 @@ router.get('/dashboard', ctrl.getDashboard);
 router.get('/factures', ctrl.listFactures);
 router.get('/factures/:id', ctrl.getFacture);
 router.get('/factures/:id/pdf', ctrl.getFacturePdf);
+
+// Devis
+router.get('/devis', ctrl.listDevis);
+router.get('/devis/:id/pdf', ctrl.getDevisPdf);
+router.get('/devis/:id', ctrl.getDevis);
 
 // Tickets
 router.get('/tickets', ctrl.listTickets);
@@ -116,6 +134,7 @@ router.get('/parc-machines/:id', ctrl.getMachine);
 
 // Contrats
 router.get('/contrats', ctrl.listContrats);
+router.get('/contrats/:id/pdf', ctrl.getContratPdf);
 router.get('/contrats/:id', ctrl.getContrat);
 
 export default router;

@@ -2,6 +2,7 @@ import { query, pool, getClient } from '../../config/database.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { toDateStr, addMonthsUTC, subDayUTC, periodEnd } from '../../utils/dateUtils.js';
 import { appliquerAugmentationsDues } from '../contrats/augmentationAnnuelle.service.js';
+import { normaliserServices, lignesContratFacturablesCopieur } from '../contrats/lignesMachine.service.js';
 
 // ---------------------------------------------------------------------------
 // Numérotation
@@ -54,7 +55,7 @@ function calculerTotalLigne(ligne) {
     remise = parseFloat(ligne.remise_montant);
   }
 
-  return Math.round((brut - remise) * 100) / 100;
+  return brut - remise;
 }
 
 // ---------------------------------------------------------------------------
@@ -475,7 +476,8 @@ export async function deleteFacture(id, userId) {
   if (!f) throw new ApiError(404, 'Facture introuvable');
   if (!['Brouillon', 'Annulée'].includes(f.statut)) throw new ApiError(400, 'Seules les factures en brouillon ou annulées peuvent être supprimées');
 
-  if (f.contrat_id && f.type_origine === 'Contrat') {
+  // Une facture annulée a déjà fait reculer la facturation du contrat.
+  if (f.contrat_id && f.type_origine === 'Contrat' && f.statut !== 'Annulée') {
     await rollbackContratFacturation(f.contrat_id, f.id);
   }
 
@@ -498,7 +500,7 @@ export async function supprimerLot(ids, userId) {
         continue;
       }
 
-      if (f.contrat_id && f.type_origine === 'Contrat') {
+      if (f.contrat_id && f.type_origine === 'Contrat' && f.statut !== 'Annulée') {
         await rollbackContratFacturation(f.contrat_id, f.id);
       }
 
@@ -691,6 +693,30 @@ const porteLeForfait = m =>
   Number(m.volume_forfait_nb) > 0 || Number(m.volume_forfait_couleur) > 0;
 
 /**
+ * Dépassement d'une machine à forfait sur son relevé. Pré-calculé à l'import
+ * des relevés, sauf si la machine y était encore attachée à un lot (relevé
+ * LOT_ATTACHEE, sans dépassement) : il est alors calculé ici, volume du
+ * relevé contre le forfait de la machine.
+ */
+function depassementsDuReleve(releve, machine) {
+  if (releve.statut !== 'LOT_ATTACHEE') {
+    return {
+      depassementNb: Number(releve.depassement_nb) || 0,
+      montantNb: Number(releve.montant_depassement_nb) || 0,
+      depassementCoul: Number(releve.depassement_couleur) || 0,
+      montantCoul: Number(releve.montant_depassement_couleur) || 0,
+    };
+  }
+  const calculer = (volume, forfait, cout) => {
+    const depassement = Number(forfait) > 0 ? Math.max(0, Number(volume || 0) - Number(forfait)) : 0;
+    return [depassement, Math.round(depassement * Number(cout || 0) * 100) / 100];
+  };
+  const [depassementNb, montantNb] = calculer(releve.volume_nb, machine.volume_forfait_nb, machine.cout_copie_nb);
+  const [depassementCoul, montantCoul] = calculer(releve.volume_couleur, machine.volume_forfait_couleur, machine.cout_copie_couleur);
+  return { depassementNb, montantNb, depassementCoul, montantCoul };
+}
+
+/**
  * Relevé non facturé le plus récent d'une machine, sans filtre de date ni
  * exclusion de PREMIER_RELEVE. Les identifiants passés en options priment.
  */
@@ -713,6 +739,34 @@ async function chargerReleve(dbClient, machine, { releve_compteur_nb_id, releve_
     [machine.numero_serie]
   );
   return rows[0] || null;
+}
+
+const REFERENCE_PAR_CATEGORIE = {
+  'Forfait Fixe': 'REF1', 'Forfait Mobile': 'REF2', 'Lien Internet': 'REF3',
+  'Location Matériel': 'REF4', 'Services': 'REF5', 'Autre': 'REF6',
+  'Forfait Copie N&B': 'FORF1', 'Forfait Copie Couleur': 'FORF2',
+  'Service Connectic': 'CNTC', 'PLC': 'PLC', 'Hors Forfait': 'HF',
+};
+const TYPE_PAR_CATEGORIE = {
+  'Forfait Fixe': 'ABONNEMENT', 'Forfait Mobile': 'ABONNEMENT', 'Lien Internet': 'ABONNEMENT',
+  'Location Matériel': 'LOCATION', 'Services': 'SERVICE', 'Autre': 'PRODUIT',
+  'Forfait Copie N&B': 'FORFAIT_NB', 'Forfait Copie Couleur': 'FORFAIT_COULEUR',
+  'Service Connectic': 'SERVICE', 'PLC': 'SERVICE', 'Hors Forfait': 'PRODUIT',
+};
+
+function ligneFactureDepuisLigneContrat(cl, periodeDebut, periodeFin) {
+  const qte = parseFloat(cl.quantite) || 1;
+  const pu = parseFloat(cl.prix_unitaire_ht) || 0;
+  const remPct = parseFloat(cl.remise_pourcentage) || 0;
+  return {
+    type_ligne: TYPE_PAR_CATEGORIE[cl.categorie_ligne] || 'PRODUIT',
+    reference: cl.reference || REFERENCE_PAR_CATEGORIE[cl.categorie_ligne] || '',
+    designation: cl.designation,
+    description: `Période du ${formatDateFR(periodeDebut)} au ${formatDateFR(periodeFin)}${cl.complement_info ? '\n' + cl.complement_info : ''}`,
+    ligne_periode_debut: periodeDebut, ligne_periode_fin: periodeFin,
+    quantite: qte, prix_unitaire: pu,
+    remise_pourcentage: remPct, total_ht: qte * pu * (1 - remPct / 100),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -789,17 +843,15 @@ export async function genererDepuisContrat(contratId, userId, options = {}) {
       let overridesDisponibles = true;
       let premiersRelevesInit = 0;
 
-      for (const groupe of groupes) {
-        const porteuses = groupe.machines.filter(porteLeForfait);
+      // Plusieurs machines : chaque ligne nomme la sienne, sinon la facture
+      // aligne des lignes identiques impossibles à distinguer.
+      const deLaMachine = m => (machines.length > 1 ? ` — machine ${m.numero_serie}` : '');
 
-        if (porteuses.length > 1) {
-          throw new ApiError(
-            400,
-            `Contrat ${contrat.numero_contrat}, lot ${groupe.lot} : ${porteuses.length} machines ` +
-            `portent un forfait, la machine principale est indéterminée. ` +
-            `Corrigez le contrat avant de facturer.`
-          );
-        }
+      for (const groupe of groupes) {
+        // Un lot où plusieurs machines ont chacune leur forfait n'est pas
+        // mutualisé : chaque machine est facturée avec son forfait et son
+        // propre dépassement, comme une machine hors lot.
+        const porteuses = groupe.machines.filter(porteLeForfait);
 
         const principale = porteuses[0] || groupe.machines[0];
 
@@ -863,7 +915,7 @@ export async function genererDepuisContrat(contratId, userId, options = {}) {
               description: `Période du ${formatDateFR(periodeDebut)} au ${formatDateFR(periodeFin)} — ${entete}`,
               ligne_periode_debut: periodeDebut, ligne_periode_fin: periodeFin,
               quantite: forfaitNb, prix_unitaire: coutNb,
-              total_ht: Math.round(forfaitNb * coutNb * 100) / 100,
+              total_ht: forfaitNb * coutNb,
             });
           }
 
@@ -874,7 +926,7 @@ export async function genererDepuisContrat(contratId, userId, options = {}) {
               description: `Période du ${formatDateFR(periodeDebut)} au ${formatDateFR(periodeFin)} — ${entete}`,
               ligne_periode_debut: periodeDebut, ligne_periode_fin: periodeFin,
               quantite: forfaitCoul, prix_unitaire: coutCoul,
-              total_ht: Math.round(forfaitCoul * coutCoul * 100) / 100,
+              total_ht: forfaitCoul * coutCoul,
             });
           }
 
@@ -891,7 +943,7 @@ export async function genererDepuisContrat(contratId, userId, options = {}) {
               compteur_periode_debut: releveTrace?.date_debut_periode,
               compteur_periode_fin: releveTrace?.date_fin_periode,
               quantite: depNb, prix_unitaire: coutNb,
-              total_ht: Math.round(depNb * coutNb * 100) / 100,
+              total_ht: depNb * coutNb,
               releve_compteur_id: releveTrace?.id || null,
             });
           }
@@ -909,7 +961,7 @@ export async function genererDepuisContrat(contratId, userId, options = {}) {
               compteur_periode_debut: releveTrace?.date_debut_periode,
               compteur_periode_fin: releveTrace?.date_fin_periode,
               quantite: depCoul, prix_unitaire: coutCoul,
-              total_ht: Math.round(depCoul * coutCoul * 100) / 100,
+              total_ht: depCoul * coutCoul,
               releve_compteur_id: releveTrace?.id || null,
             });
           }
@@ -926,22 +978,22 @@ export async function genererDepuisContrat(contratId, userId, options = {}) {
             // Les lignes de forfait sont TOUJOURS générées, indépendamment du relevé.
 
             if (Number(m.volume_forfait_nb) > 0) {
-              const totalNb = Math.round(Number(m.volume_forfait_nb) * Number(m.cout_copie_nb) * 100) / 100;
+              const totalNb = Number(m.volume_forfait_nb) * Number(m.cout_copie_nb);
               lignes.push({
                 position: position++, type_ligne: 'FORFAIT_NB', reference: 'FORF1',
                 designation: 'FORFAIT NOIR ET BLANC',
-                description: `Période du ${formatDateFR(periodeDebut)} au ${formatDateFR(periodeFin)}`,
+                description: `Période du ${formatDateFR(periodeDebut)} au ${formatDateFR(periodeFin)}${deLaMachine(m)}`,
                 ligne_periode_debut: periodeDebut, ligne_periode_fin: periodeFin,
                 quantite: Number(m.volume_forfait_nb), prix_unitaire: Number(m.cout_copie_nb), total_ht: totalNb,
               });
             }
 
             if (Number(m.volume_forfait_couleur) > 0) {
-              const totalCoul = Math.round(Number(m.volume_forfait_couleur) * Number(m.cout_copie_couleur) * 100) / 100;
+              const totalCoul = Number(m.volume_forfait_couleur) * Number(m.cout_copie_couleur);
               lignes.push({
                 position: position++, type_ligne: 'FORFAIT_COULEUR', reference: 'FORF2',
                 designation: 'FORFAIT COULEUR',
-                description: `Période du ${formatDateFR(periodeDebut)} au ${formatDateFR(periodeFin)}`,
+                description: `Période du ${formatDateFR(periodeDebut)} au ${formatDateFR(periodeFin)}${deLaMachine(m)}`,
                 ligne_periode_debut: periodeDebut, ligne_periode_fin: periodeFin,
                 quantite: Number(m.volume_forfait_couleur), prix_unitaire: Number(m.cout_copie_couleur), total_ht: totalCoul,
               });
@@ -949,32 +1001,34 @@ export async function genererDepuisContrat(contratId, userId, options = {}) {
 
             // Régularisation : valeurs PRÉ-CALCULÉES à l'import, lues directement depuis releves_compteurs
             if (releve && releve.statut !== 'PREMIER_RELEVE') {
-              if (Number(releve.depassement_nb) > 0) {
+              const { depassementNb, montantNb, depassementCoul, montantCoul } = depassementsDuReleve(releve, m);
+
+              if (depassementNb > 0) {
                 lignes.push({
                   position: position++, type_ligne: 'REGULARISATION_NB', reference: 'REGUL_NB',
                   designation: 'REGULARISATION VOLUME NOIR ET BLANC',
-                  description: `Dépassement de ${Number(releve.depassement_nb)} copies sur la période`,
+                  description: `Dépassement de ${depassementNb} copies sur la période${deLaMachine(m)}`,
                   ancien_compteur: Number(releve.ancien_compteur_nb || 0),
                   nouveau_compteur: Number(releve.compteur_nb),
                   compteur_periode_debut: releve.date_debut_periode,
                   compteur_periode_fin: releve.date_fin_periode,
-                  quantite: Number(releve.depassement_nb), prix_unitaire: Number(m.cout_copie_nb),
-                  total_ht: Number(releve.montant_depassement_nb),
+                  quantite: depassementNb, prix_unitaire: Number(m.cout_copie_nb),
+                  total_ht: montantNb,
                   releve_compteur_id: releve.id,
                 });
               }
 
-              if (Number(releve.depassement_couleur) > 0) {
+              if (depassementCoul > 0) {
                 lignes.push({
                   position: position++, type_ligne: 'REGULARISATION_COULEUR', reference: 'REGUL_COUL',
                   designation: 'REGULARISATION VOLUME COULEUR',
-                  description: `Dépassement de ${Number(releve.depassement_couleur)} copies sur la période`,
+                  description: `Dépassement de ${depassementCoul} copies sur la période${deLaMachine(m)}`,
                   ancien_compteur: Number(releve.ancien_compteur_couleur || 0),
                   nouveau_compteur: Number(releve.compteur_couleur),
                   compteur_periode_debut: releve.date_debut_periode,
                   compteur_periode_fin: releve.date_fin_periode,
-                  quantite: Number(releve.depassement_couleur), prix_unitaire: Number(m.cout_copie_couleur),
-                  total_ht: Number(releve.montant_depassement_couleur),
+                  quantite: depassementCoul, prix_unitaire: Number(m.cout_copie_couleur),
+                  total_ht: montantCoul,
                   releve_compteur_id: releve.id,
                 });
               }
@@ -995,11 +1049,11 @@ export async function genererDepuisContrat(contratId, userId, options = {}) {
               const volumeNb = Number(releve.volume_nb || 0);
               const coutNb = Number(m.cout_copie_nb || 0);
               if (volumeNb > 0 && coutNb > 0) {
-                const totalNb = Math.round(volumeNb * coutNb * 100) / 100;
+                const totalNb = volumeNb * coutNb;
                 lignes.push({
                   position: position++, type_ligne: 'REGULARISATION_NB', reference: 'COPIES_NB',
                   designation: 'COPIES NOIR ET BLANC',
-                  description: `Consommation période ${formatDateFR(releve.date_debut_periode)} → ${formatDateFR(releve.date_fin_periode)}`,
+                  description: `Consommation période ${formatDateFR(releve.date_debut_periode)} → ${formatDateFR(releve.date_fin_periode)}${deLaMachine(m)}`,
                   ancien_compteur: Number(releve.ancien_compteur_nb || 0),
                   nouveau_compteur: Number(releve.compteur_nb),
                   compteur_periode_debut: releve.date_debut_periode,
@@ -1012,11 +1066,11 @@ export async function genererDepuisContrat(contratId, userId, options = {}) {
               const volumeCoul = Number(releve.volume_couleur || 0);
               const coutCoul = Number(m.cout_copie_couleur || 0);
               if (volumeCoul > 0 && coutCoul > 0) {
-                const totalCoul = Math.round(volumeCoul * coutCoul * 100) / 100;
+                const totalCoul = volumeCoul * coutCoul;
                 lignes.push({
                   position: position++, type_ligne: 'REGULARISATION_COULEUR', reference: 'COPIES_COUL',
                   designation: 'COPIES COULEUR',
-                  description: `Consommation période ${formatDateFR(releve.date_debut_periode)} → ${formatDateFR(releve.date_fin_periode)}`,
+                  description: `Consommation période ${formatDateFR(releve.date_debut_periode)} → ${formatDateFR(releve.date_fin_periode)}${deLaMachine(m)}`,
                   ancien_compteur: Number(releve.ancien_compteur_couleur || 0),
                   nouveau_compteur: Number(releve.compteur_couleur),
                   compteur_periode_debut: releve.date_debut_periode,
@@ -1046,14 +1100,33 @@ export async function genererDepuisContrat(contratId, userId, options = {}) {
               lignes.push({
                 position: position++, type_ligne: 'SERVICE', reference: ref,
                 designation: serviceLabels[key],
-                description: `Période du ${formatDateFR(periodeDebut)} au ${formatDateFR(periodeFin)}`,
+                description: `Période du ${formatDateFR(periodeDebut)} au ${formatDateFR(periodeFin)}${deLaMachine(m)}`,
                 ligne_periode_debut: periodeDebut, ligne_periode_fin: periodeFin,
                 quantite: 1, prix_unitaire: parseFloat(m[key]),
                 total_ht: parseFloat(m[key]),
               });
             }
           }
+          for (const service of normaliserServices(m.services)) {
+            if (service.montant > 0) {
+              lignes.push({
+                position: position++, type_ligne: 'SERVICE', reference: 'AUT',
+                designation: service.libelle,
+                description: `Période du ${formatDateFR(periodeDebut)} au ${formatDateFR(periodeFin)}${deLaMachine(m)}`,
+                ligne_periode_debut: periodeDebut, ligne_periode_fin: periodeFin,
+                quantite: 1, prix_unitaire: service.montant,
+                total_ht: service.montant,
+              });
+            }
+          }
         }
+      }
+
+      const { rows: lignesDuContrat } = await dbClient.query(
+        'SELECT * FROM contrat_lignes WHERE contrat_id = $1 AND actif = true ORDER BY ordre, id', [contratId]
+      );
+      for (const cl of lignesContratFacturablesCopieur(lignesDuContrat)) {
+        lignes.push({ position: position++, ...ligneFactureDepuisLigneContrat(cl, periodeDebut, periodeFin) });
       }
 
       if (lignes.length === 0 && premiersRelevesInit > 0) {
@@ -1100,35 +1173,8 @@ export async function genererDepuisContrat(contratId, userId, options = {}) {
         'SELECT * FROM contrat_lignes WHERE contrat_id = $1 AND actif = true ORDER BY ordre', [contratId]
       );
 
-      const refMap = {
-        'Forfait Fixe': 'REF1', 'Forfait Mobile': 'REF2', 'Lien Internet': 'REF3',
-        'Location Matériel': 'REF4', 'Services': 'REF5', 'Autre': 'REF6',
-        'Forfait Copie N&B': 'FORF1', 'Forfait Copie Couleur': 'FORF2',
-        'Service Connectic': 'CNTC', 'PLC': 'PLC', 'Hors Forfait': 'HF',
-      };
-      const typeMap = {
-        'Forfait Fixe': 'ABONNEMENT', 'Forfait Mobile': 'ABONNEMENT', 'Lien Internet': 'ABONNEMENT',
-        'Location Matériel': 'LOCATION', 'Services': 'SERVICE', 'Autre': 'PRODUIT',
-        'Forfait Copie N&B': 'FORFAIT_NB', 'Forfait Copie Couleur': 'FORFAIT_COULEUR',
-        'Service Connectic': 'SERVICE', 'PLC': 'SERVICE', 'Hors Forfait': 'PRODUIT',
-      };
-
       for (const cl of contratLignes) {
-        const qte = parseFloat(cl.quantite) || 1;
-        const pu = parseFloat(cl.prix_unitaire_ht) || 0;
-        const remPct = parseFloat(cl.remise_pourcentage) || 0;
-        const totalHt = Math.round(qte * pu * (1 - remPct / 100) * 100) / 100;
-
-        lignes.push({
-          position: position++,
-          type_ligne: typeMap[cl.categorie_ligne] || 'PRODUIT',
-          reference: cl.reference || refMap[cl.categorie_ligne] || '',
-          designation: cl.designation,
-          description: `Période du ${formatDateFR(periodeDebut)} au ${formatDateFR(periodeFin)}${cl.complement_info ? '\n' + cl.complement_info : ''}`,
-          ligne_periode_debut: periodeDebut, ligne_periode_fin: periodeFin,
-          quantite: qte, prix_unitaire: pu,
-          remise_pourcentage: remPct, total_ht: totalHt,
-        });
+        lignes.push({ position: position++, ...ligneFactureDepuisLigneContrat(cl, periodeDebut, periodeFin) });
       }
 
       if (lignes.length === 0) {
@@ -1277,15 +1323,8 @@ async function getErreurDetailContrat(contratId, periodeDebut, periodeFin) {
       );
       const hasServices = activeMachines.length > 0;
 
-      // Un lot à deux forfaits bloque la facturation du contrat entier : c'est
-      // la cause à afficher, pas un relevé manquant.
-      const lotAmbigu = grouperMachinesParLot(activeMachines)
-        .find(g => g.machines.filter(porteLeForfait).length > 1);
-
       if (activeMachines.length === 0) {
         raison = 'aucune_machine_active';
-      } else if (lotAmbigu) {
-        raison = 'lot_multi_forfait';
       } else if (!hasForfait && !hasCoutCopie) {
         raison = 'pas_de_tarification';
       } else if (!hasForfait) {
@@ -1379,12 +1418,34 @@ export async function validerLot(ids, userId) {
 }
 
 // ---------------------------------------------------------------------------
+// Annulation en lot (tout statut sauf Annulée → Annulée)
+// ---------------------------------------------------------------------------
+
+export async function annulerLot(ids, userId) {
+  const resultats = { annulees: 0, ignorees: 0, erreurs: [] };
+
+  for (const id of ids) {
+    try {
+      const { rows: [f] } = await query('SELECT statut FROM factures WHERE id = $1', [id]);
+      if (f?.statut === 'Annulée') { resultats.ignorees++; continue; }
+      await annulerFacture(id, userId);
+      resultats.annulees++;
+    } catch (err) {
+      resultats.erreurs.push({ id, message: err.message });
+    }
+  }
+
+  return resultats;
+}
+
+// ---------------------------------------------------------------------------
 // Envoi email en lot (Validée → Envoyée)
 // ---------------------------------------------------------------------------
 
 export async function envoyerLot(ids, userId, { sujet: sujetOverride, corps: corpsOverride } = {}) {
   const { sendFactureEmail, getRenderedTemplate } = await import('../email/email.service.js');
-  const { generateFacturePdf } = await import('./pdf.service.js');
+  const { generateFacturePdf, getFacturePdfContext } = await import('./pdf.service.js');
+  const pdfContext = await getFacturePdfContext();
 
   const resultats = { envoyees: 0, erreurs: [] };
 
@@ -1413,7 +1474,7 @@ export async function envoyerLot(ids, userId, { sujet: sujetOverride, corps: cor
       }
 
       const template = await getRenderedTemplate(facture);
-      const { pdf } = await generateFacturePdf(facture.id);
+      const { pdf } = await generateFacturePdf(facture.id, pdfContext);
 
       await sendFactureEmail({
         facture,
@@ -1421,6 +1482,7 @@ export async function envoyerLot(ids, userId, { sujet: sujetOverride, corps: cor
         destinataire: email,
         sujet: sujetOverride || template.sujet,
         corps: corpsOverride !== undefined ? corpsOverride : template.corps,
+        userId,
       });
 
       await envoyerFacture(facture.id, userId);

@@ -1,10 +1,12 @@
 'use client';
 
 import { useEffect, useState, useCallback } from 'react';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
+import SocieteEntete from '@/components/SocieteEntete';
 import { useAuth } from '@/lib/auth-context';
 import { lignesAfficheesPourDevis } from '@/lib/devisImportView';
+import { formatMontantLigne } from '@/lib/utils/formatNumber';
 import type { DevisDetail, DevisLigne, DevisChamp, ApiResponse, StatutDevis, EmailTemplate } from '@/lib/types';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api';
@@ -41,6 +43,21 @@ function formatDate(d: string | null) {
 
 function formatCurrency(n: number) {
   return new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
+}
+
+/** P.U. HT : jusqu'à 10 décimales pour les coûts copie (0,0045…). */
+function formatPrixUnitaire(n: number) {
+  if (!Number.isFinite(n)) return '—';
+  if (n === 0) return '0,00';
+  let decimals = 2;
+  if (Math.abs(n) < 1) {
+    const frac = n.toFixed(10).replace(/0+$/, '').split('.')[1] || '';
+    decimals = Math.min(10, Math.max(2, frac.length));
+  }
+  return new Intl.NumberFormat('fr-FR', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  }).format(n);
 }
 
 function StatusBadge({ statut }: { statut: StatutDevis }) {
@@ -302,6 +319,7 @@ function SendDevisEmailModal({ devis, onClose, onSent }: { devis: DevisDetail; o
 export default function DevisDetailPage() {
   const params = useParams();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { hasPermission } = useAuth();
   const canDeleteDevis = hasPermission('devis_delete');
   const devisId = params.id as string;
@@ -326,6 +344,12 @@ export default function DevisDetailPage() {
   }, [devisId]);
 
   useEffect(() => { fetchDevis(); }, [fetchDevis]);
+
+  useEffect(() => {
+    if (!devis || searchParams.get('envoyer') !== '1') return;
+    if (devis.statut === 'BROUILLON' || devis.statut === 'ENVOYE') setShowEmailModal(true);
+    router.replace(`/dashboard/devis/${devisId}`);
+  }, [devis, searchParams, router, devisId]);
 
   const copierLienSignature = async () => {
     if (!devis?.token_public) {
@@ -542,13 +566,7 @@ export default function DevisDetailPage() {
 
             {/* Company header */}
             <div className="flex justify-between items-start mb-8">
-              <div>
-                <h2 className="text-xl font-bold text-gray-900">Groupe Innov</h2>
-                <p className="text-sm text-gray-500 mt-1">123 Avenue de l&apos;Innovation</p>
-                <p className="text-sm text-gray-500">75008 Paris, France</p>
-                <p className="text-sm text-gray-500 mt-1">Tél : 01 23 45 67 89</p>
-                <p className="text-sm text-gray-500">contact@groupe-innov.fr</p>
-              </div>
+              <SocieteEntete size="xl" detailed />
               <div className="text-right">
                 <h1 className="text-2xl font-extrabold text-blue-600 uppercase tracking-wider">Devis</h1>
                 <p className="text-sm font-mono font-bold text-gray-700 mt-1">{devis.numero_devis}</p>
@@ -934,9 +952,9 @@ function LigneRow({ ligne }: { ligne: DevisLigne }) {
       <td className="py-2.5 px-2 text-right text-sm text-gray-700">
         {ligne.quantite}{ligne.unite ? <span className="text-xs text-gray-400 ml-0.5">{ligne.unite}</span> : ''}
       </td>
-      <td className="py-2.5 px-2 text-right text-sm text-gray-700">{formatCurrency(ligne.prix_unitaire_ht)} €</td>
+      <td className="py-2.5 px-2 text-right text-sm text-gray-700">{formatPrixUnitaire(ligne.prix_unitaire_ht)} €</td>
       <td className="py-2.5 px-2 text-right text-sm text-gray-500">{remiseStr}</td>
-      <td className="py-2.5 px-2 text-right text-sm font-semibold text-gray-900">{formatCurrency(ligne.montant_ht)} €</td>
+      <td className="py-2.5 px-2 text-right text-sm font-semibold text-gray-900">{formatMontantLigne(ligne.montant_ht)}</td>
     </tr>
   );
 }

@@ -1,19 +1,15 @@
 import * as authService from './auth.service.js';
+import * as mfaService from './mfa.service.js';
 import { sendSuccess, sendPaginated } from '../../utils/response.js';
 import * as activityLog from '../activity-logs/activityLog.service.js';
 import { MODULES } from '../../config/activityModules.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { setSessionCookie, clearSessionCookie, getSessionInfo } from '../../config/session.js';
 
-const COOKIE_OPTIONS = {
-  httpOnly: true,
-  secure: process.env.NODE_ENV === 'production',
-  sameSite: 'lax',
-  maxAge: 24 * 60 * 60 * 1000,
-  path: '/',
-};
+const FILTRES_ROLE = ['admin', 'user', 'admin_technique', 'technicien', 'client'];
 
 function setTokenCookie(res, token) {
-  res.cookie('token', token, COOKIE_OPTIONS);
+  setSessionCookie(res, token);
 }
 
 export async function register(req, res, next) {
@@ -43,26 +39,136 @@ export async function register(req, res, next) {
 export async function login(req, res, next) {
   try {
     const result = await authService.login(req.body.email, req.body.password);
-    setTokenCookie(res, result.token);
-    const nom = `${result.user?.first_name || ''} ${result.user?.last_name || ''}`.trim();
-    await activityLog.log({
-      userId: result.user?.id,
-      userNom: nom,
-      action: 'connexion',
-      module: MODULES.AUTHENTIFICATION,
-      description: `Connexion de ${nom}`,
-      ipAddress: activityLog.getClientIp(req),
-      // Login public (avant tenantMiddleware) : aucun SET LOCAL n'a été posé
-      // sur la connexion, il faut donc fournir tenant_id explicitement
-      // (cf. commentaire de activityLog.service.js). NULL pour un
-      // super_admin, comportement inchangé (colonne omise par log()).
-      tenantId: result.user?.tenant_id || null,
-    });
-    sendSuccess(res, { user: result.user }, 'Login successful');
+    if (result.mfaRequired) {
+      return sendSuccess(res, { mfa_required: true, mfa_token: result.mfaToken }, 'Code de vérification requis');
+    }
+    await openSession(req, res, result);
   } catch (err) {
     await logEchecConnexion(req, err);
     next(err);
   }
+}
+
+export async function loginMfa(req, res, next) {
+  try {
+    const result = await authService.loginWithMfa(req.body.mfa_token, req.body.code);
+    await openSession(req, res, result, result.method === 'recovery' ? ' (code de secours)' : ' (double authentification)');
+  } catch (err) {
+    await logEchecMfa(req, err);
+    next(err);
+  }
+}
+
+async function openSession(req, res, result, suffixe = '') {
+  setTokenCookie(res, result.token);
+  const nom = `${result.user?.first_name || ''} ${result.user?.last_name || ''}`.trim();
+  await activityLog.log({
+    userId: result.user?.id,
+    userNom: nom,
+    action: 'connexion',
+    module: MODULES.AUTHENTIFICATION,
+    description: `Connexion de ${nom}${suffixe}`,
+    ipAddress: activityLog.getClientIp(req),
+    // Login public (avant tenantMiddleware) : aucun SET LOCAL n'a été posé
+    // sur la connexion, il faut donc fournir tenant_id explicitement
+    // (cf. commentaire de activityLog.service.js). NULL pour un
+    // super_admin, comportement inchangé (colonne omise par log()).
+    tenantId: result.user?.tenant_id || null,
+  });
+  sendSuccess(res, { user: result.user }, 'Login successful');
+}
+
+async function logEchecMfa(req, err) {
+  let identite = null;
+  try {
+    identite = await authService.getIdentiteDepuisMfaToken(req.body?.mfa_token);
+  } catch { /* jeton illisible : rien à rattacher */ }
+  if (!identite?.tenant_id) return;
+
+  const nom = `${identite.first_name || ''} ${identite.last_name || ''}`.trim();
+  await activityLog.log({
+    userId: identite.id,
+    userNom: nom,
+    action: 'connexion_echouee',
+    module: MODULES.AUTHENTIFICATION,
+    description: `Code de double authentification refusé pour ${nom}`,
+    statut: 'echec',
+    details: { motif: err?.message || 'Code invalide' },
+    ipAddress: activityLog.getClientIp(req),
+    tenantId: identite.tenant_id,
+  });
+}
+
+// ── Double authentification (gérée par l'utilisateur lui-même) ─────────────
+
+export async function getMfaStatus(req, res, next) {
+  try {
+    sendSuccess(res, await mfaService.getStatus(req.user.id));
+  } catch (err) { next(err); }
+}
+
+export async function startMfaSetup(req, res, next) {
+  try {
+    sendSuccess(res, await mfaService.startSetup(req.user.id));
+  } catch (err) { next(err); }
+}
+
+export async function enableMfa(req, res, next) {
+  try {
+    const result = await mfaService.confirmSetup(req.user.id, req.body.code);
+    await logMfa(req, 'mfa_active', `Activation de la double authentification par ${activityLog.getUserName(req.user)}`);
+    sendSuccess(res, result, 'Double authentification activée');
+  } catch (err) { next(err); }
+}
+
+export async function disableMfa(req, res, next) {
+  try {
+    await mfaService.disable(req.user.id, req.body.password, req.body.code);
+    await logMfa(req, 'mfa_desactive', `Désactivation de la double authentification par ${activityLog.getUserName(req.user)}`);
+    sendSuccess(res, null, 'Double authentification désactivée');
+  } catch (err) { next(err); }
+}
+
+export async function regenerateRecoveryCodes(req, res, next) {
+  try {
+    const result = await mfaService.regenerateRecoveryCodes(req.user.id, req.body.code);
+    await logMfa(req, 'mfa_codes_regeneres', `Régénération des codes de secours par ${activityLog.getUserName(req.user)}`);
+    sendSuccess(res, result, 'Nouveaux codes de secours générés');
+  } catch (err) { next(err); }
+}
+
+export async function resetUserMfa(req, res, next) {
+  try {
+    const cible = await mfaService.adminReset(req.params.id);
+    const nom = `${cible.first_name || ''} ${cible.last_name || ''}`.trim();
+    await activityLog.logRequest(req, {
+      action: 'mfa_reinitialise',
+      module: MODULES.UTILISATEURS,
+      description: `Réinitialisation de la double authentification de ${nom} par ${activityLog.getUserName(req.user)}`,
+      entityType: 'utilisateur',
+      entityId: cible.id,
+      entityLabel: nom,
+    });
+    sendSuccess(res, null, `Double authentification réinitialisée pour ${nom}`);
+  } catch (err) { next(err); }
+}
+
+async function logMfa(req, action, description) {
+  // Routes sans tenantMiddleware (comme /profile) : tenant_id explicite.
+  try {
+    await activityLog.log({
+      userId: req.user.id,
+      userNom: activityLog.getUserName(req.user),
+      action,
+      module: MODULES.AUTHENTIFICATION,
+      description,
+      entityType: 'utilisateur',
+      entityId: req.user.id,
+      entityLabel: activityLog.getUserName(req.user),
+      ipAddress: activityLog.getClientIp(req),
+      tenantId: req.user.tenant_id || null,
+    });
+  } catch (logErr) { console.error('[ActivityLog]', logErr.message); }
 }
 
 /**
@@ -102,7 +208,7 @@ export async function logout(req, res) {
     req.cookies?.token || (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.split(' ')[1] : null),
   ).catch(() => null);
 
-  res.clearCookie('token', { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/' });
+  clearSessionCookie(res);
 
   if (identite?.tenant_id) {
     const nom = `${identite.first_name || ''} ${identite.last_name || ''}`.trim();
@@ -118,6 +224,11 @@ export async function logout(req, res) {
   }
 
   sendSuccess(res, null, 'Logged out');
+}
+
+/** Prolonge la session (appelé par le front quand l'utilisateur est actif sans faire d'appel API). */
+export function keepAlive(req, res) {
+  sendSuccess(res, getSessionInfo(req.session));
 }
 
 export async function getProfile(req, res, next) {
@@ -173,10 +284,10 @@ export async function createUser(req, res, next) {
       tenant_id = req.body.tenant_id;
     }
 
-    // Rôle client : seul un admin peut créer un compte client, et client_id
-    // est obligatoire (validé aussi par auth.service.js et la contrainte DB).
-    if (req.body.role === 'client' && req.user.role !== 'admin') {
-      return next(ApiError.forbidden('Seul un admin peut créer un compte client'));
+    // Un compte client ne se crée que par invitation (POST /api/espace-client/comptes) :
+    // ici l'appelant choisirait l'email et le mot de passe du client.
+    if (req.body.role === 'client') {
+      return next(ApiError.forbidden('Les comptes clients se créent par invitation depuis Espace client'));
     }
 
     const user = await authService.createUser({ ...req.body, tenant_id });
@@ -202,8 +313,12 @@ export async function getAllUsers(req, res, next) {
     // admin_technique ne voit que les techniciens
     let roleFilter = req.user.role === 'admin_technique' ? 'technicien' : null;
 
-    // Un admin peut filtrer par rôle via ?role=client (pour la gestion espace client)
+    // Sans filtre, les comptes espace client sont exclus ; ?role=client sert
+    // uniquement à la page de gestion de l'espace client.
     if (!roleFilter && req.query.role) {
+      if (!FILTRES_ROLE.includes(req.query.role)) {
+        throw ApiError.badRequest('Filtre de rôle invalide');
+      }
       roleFilter = req.query.role;
     }
     
@@ -232,7 +347,21 @@ export async function updateUser(req, res, next) {
         return next(ApiError.forbidden('Vous ne pouvez pas changer le rôle'));
       }
     }
-    
+
+    // Sur un compte client, l'identifiant et le mot de passe n'appartiennent
+    // qu'au client : seuls le nom et l'activation restent modifiables.
+    const cible = await authService.getUserById(req.params.id);
+    if (cible.role === 'client') {
+      const changeEmail = req.body.email !== undefined && String(req.body.email).toLowerCase() !== cible.email;
+      const changePassword = typeof req.body.password === 'string' && req.body.password.trim().length > 0;
+      const changeRole = req.body.role !== undefined && req.body.role !== cible.role;
+      if (changeEmail || changePassword || changeRole) {
+        return next(ApiError.forbidden('L\'email, le mot de passe et le rôle d\'un compte client ne sont pas modifiables'));
+      }
+    } else if (req.body.role === 'client') {
+      return next(ApiError.forbidden('Les comptes clients se créent par invitation depuis Espace client'));
+    }
+
     const user = await authService.updateUser(req.params.id, req.body);
     try {
       await activityLog.log({
@@ -267,11 +396,18 @@ export async function deleteUser(req, res, next) {
 
 export async function sendResetPasswordLink(req, res, next) {
   try {
-    const { getEmailConfigRaw, createTransporter, logEmail, escapeHtml } = await import('../email/email.service.js');
+    const { createTransporter, logEmail, escapeHtml } = await import('../email/email.service.js');
+    const { resolveSystemMailConfig } = await import('../email/platformEmail.service.js');
 
-    const config = await getEmailConfigRaw();
-    if (!config || !config.est_configure) {
+    const smtp = await resolveSystemMailConfig();
+    if (!smtp) {
       throw ApiError.badRequest('Le SMTP n\'est pas configuré. Configurez-le dans Paramètres > Email.');
+    }
+    const { config } = smtp;
+
+    const cible = await authService.getUserById(req.params.id);
+    if (cible.role === 'client') {
+      throw ApiError.badRequest('Pour un compte client, renvoyez l\'invitation depuis Espace client ou laissez le client utiliser « Mot de passe oublié » sur le portail.');
     }
 
     const { user: targetUser, token } = await authService.generateResetToken(req.params.id);
@@ -282,7 +418,7 @@ export async function sendResetPasswordLink(req, res, next) {
     const fromName = config.smtp_from_name || 'OptimaCRM';
     const fromEmail = config.smtp_from_email || config.smtp_user;
 
-    const signature = config.signature || '';
+    const signature = smtp.source === 'tenant' ? config.signature || '' : '';
     const signatureHtml = signature
       ? `<br><br><div style="color:#6b7280;font-size:13px;white-space:pre-line;border-top:1px solid #e5e7eb;padding-top:12px;margin-top:12px;">${escapeHtml(signature)}</div>`
       : '';
@@ -319,9 +455,9 @@ export async function sendResetPasswordLink(req, res, next) {
       `,
     });
 
+    // Pas de document_id : la colonne est INTEGER et users.id un UUID.
     await logEmail({
       type_document: 'reset_password',
-      document_id: targetUser.id,
       destinataire: targetUser.email,
       sujet: 'Réinitialisation de mot de passe',
       statut: 'envoyé',

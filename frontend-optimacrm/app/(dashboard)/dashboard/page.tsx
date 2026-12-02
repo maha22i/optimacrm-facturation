@@ -763,7 +763,7 @@ export default function DashboardPage() {
     try {
       setLoading(true);
       setDenied(false);
-      const res = await api.get<{ data: DashboardData }>('/dashboard/stats');
+      const res = await api.get<{ data: DashboardData }>('/dashboard/stats', { background: true });
       setData(res.data);
       setLastRefresh(new Date());
     } catch (e: unknown) {

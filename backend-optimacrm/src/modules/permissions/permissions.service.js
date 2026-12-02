@@ -5,7 +5,8 @@ import { ApiError } from '../../utils/ApiError.js';
 // elles ne sont accordées par aucun rôle, pas même `admin`, et ne peuvent
 // qu'être cochées à la main utilisateur par utilisateur (cf. checkPermission.js,
 // qui désactive le bypass de rôle dès qu'une clé destructive est exigée).
-// Ça couvre les suppressions et la modification du numéro de contrat.
+// Ça couvre les suppressions, la modification du numéro de contrat et celle
+// du code client.
 export const PERMISSIONS = {
   dashboard:              { label: 'Dashboard',               group: 'Général' },
   activity_logs:          { label: 'Journal d\'activité',     group: 'Général' },
@@ -15,6 +16,7 @@ export const PERMISSIONS = {
   clients_write:          { label: 'Clients — Créer / Modifier', group: 'Clients' },
   clients_import:         { label: 'Clients — Importer',      group: 'Clients' },
   clients_delete:         { label: 'Clients — Supprimer',     group: 'Clients', destructive: true },
+  clients_renumber:       { label: 'Clients — Modifier le code client', group: 'Clients', destructive: true, badge: 'Code' },
   devis_read:             { label: 'Devis — Consulter',       group: 'Devis' },
   devis_write:            { label: 'Devis — Créer / Modifier', group: 'Devis' },
   devis_delete:           { label: 'Devis — Supprimer',       group: 'Devis', destructive: true },
@@ -93,6 +95,9 @@ export async function setUserPermissions(userId, permissions) {
 
   const userResult = await query('SELECT id, role FROM users WHERE id = $1', [userId]);
   if (userResult.rows.length === 0) throw ApiError.notFound('User not found');
+  if (userResult.rows[0].role === 'client') {
+    throw ApiError.badRequest('Un compte espace client n\'est pas un utilisateur du CRM : il ne reçoit pas de permissions.');
+  }
 
   await query('DELETE FROM user_permissions WHERE user_id = $1', [userId]);
 

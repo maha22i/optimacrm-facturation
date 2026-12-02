@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import { query } from '../../config/database.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { getActiveSendAccount, sendMailViaOAuth } from './oauthMail.service.js';
 
 // ── Config CRUD ──────────────────────────────────────────────────────────────
 
@@ -135,32 +136,88 @@ export async function sendTestEmail(destinataire) {
   return { success: true, message: `Email de test envoyé à ${destinataire}` };
 }
 
-// ── Envoi facture par email ──────────────────────────────────────────────────
+// ── Résolution expéditeur (compte perso OAuth ou SMTP société) ───────────────
 
-export async function sendFactureEmail({ facture, pdfBuffer, destinataire, sujet, corps }) {
-  const config = await getEmailConfigRaw();
-  if (!config || !config.est_configure) {
-    throw ApiError.badRequest('Le SMTP n\'est pas configuré. Configurez-le dans Paramètres > Email.');
+/**
+ * Si l'utilisateur a activé Google/Microsoft pour l'envoi → compte perso.
+ * Sinon → SMTP société (email_config).
+ */
+export async function resolveOutboundMailer(userId) {
+  const oauthAccount = userId ? await getActiveSendAccount(userId) : null;
+  if (oauthAccount) {
+    const config = await getEmailConfigRaw();
+    const societeNom = await getSocieteNom();
+    const fromName = societeNom || config?.smtp_from_name || 'OptimaCRM';
+    return {
+      mode: 'oauth',
+      account: oauthAccount,
+      fromName,
+      fromEmail: oauthAccount.email,
+      replyTo: oauthAccount.email,
+      signature: config?.signature || null,
+    };
   }
 
-  const transporter = createTransporter(config);
-  const fromName = config.smtp_from_name || 'OptimaCRM';
+  const config = await getEmailConfigRaw();
+  if (!config || !config.est_configure) {
+    throw ApiError.badRequest(
+      'Aucun moyen d\'envoi : configurez le SMTP société ou connectez/activez votre compte Google ou Microsoft dans Paramètres > Email.',
+    );
+  }
   const fromEmail = config.smtp_from_email || config.smtp_user;
+  return {
+    mode: 'smtp',
+    config,
+    fromName: config.smtp_from_name || 'OptimaCRM',
+    fromEmail,
+    replyTo: config.reply_to_email || fromEmail,
+    signature: config.signature || null,
+  };
+}
 
-  const signature = config.signature || '';
-  const signatureHtml = signature ? `<br><br><div style="color:#6b7280;font-size:13px;white-space:pre-line;border-top:1px solid #e5e7eb;padding-top:12px;margin-top:12px;">${escapeHtml(signature)}</div>` : '';
+async function dispatchMail(mailer, { to, subject, html, attachments }) {
+  if (mailer.mode === 'oauth') {
+    await sendMailViaOAuth(mailer.account, {
+      to,
+      subject,
+      html,
+      attachments,
+      fromName: mailer.fromName,
+      replyTo: mailer.replyTo,
+    });
+    return;
+  }
+  const transporter = createTransporter(mailer.config);
+  await transporter.sendMail({
+    from: `"${mailer.fromName}" <${mailer.fromEmail}>`,
+    to,
+    replyTo: mailer.replyTo,
+    subject,
+    html,
+    attachments,
+  });
+}
 
+function buildSignatureHtml(signature) {
+  if (!signature) return '';
+  return `<br><br><div style="color:#6b7280;font-size:13px;white-space:pre-line;border-top:1px solid #e5e7eb;padding-top:12px;margin-top:12px;">${escapeHtml(signature)}</div>`;
+}
+
+// ── Envoi facture par email ──────────────────────────────────────────────────
+
+export async function sendFactureEmail({ facture, pdfBuffer, destinataire, sujet, corps, userId = null }) {
+  const mailer = await resolveOutboundMailer(userId);
+  const signatureHtml = buildSignatureHtml(mailer.signature);
   const corpsHtml = escapeHtml(corps).replace(/\n/g, '<br>');
+  const fromName = mailer.fromName;
 
   try {
-    await transporter.sendMail({
-      from: `"${fromName}" <${fromEmail}>`,
+    await dispatchMail(mailer, {
       to: destinataire,
-      replyTo: config.reply_to_email || fromEmail,
       subject: sujet,
       html: `
         <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px;">
-          <div style="background:#6B46C1;padding:16px 20px;border-radius:8px 8px 0 0;text-align:center;">
+          <div style="background:#2563EB;padding:16px 20px;border-radius:8px 8px 0 0;text-align:center;">
             <h1 style="color:white;margin:0;font-size:18px;">${escapeHtml(fromName)}</h1>
           </div>
           <div style="background:#ffffff;padding:24px;border:1px solid #e5e7eb;border-top:0;border-radius:0 0 8px 8px;">
@@ -188,7 +245,7 @@ export async function sendFactureEmail({ facture, pdfBuffer, destinataire, sujet
       statut: 'envoyé',
     });
 
-    return { success: true };
+    return { success: true, mode: mailer.mode };
   } catch (err) {
     await logEmail({
       type_document: 'facture',
@@ -205,24 +262,14 @@ export async function sendFactureEmail({ facture, pdfBuffer, destinataire, sujet
 
 // ── Envoi devis par email ─────────────────────────────────────────────────────
 
-export async function sendDevisEmail({ devis, pdfBuffer, destinataire, sujet, corps, lienSignature }) {
-  const config = await getEmailConfigRaw();
-  if (!config || !config.est_configure) {
-    throw ApiError.badRequest('Le SMTP n\'est pas configuré. Configurez-le dans Paramètres > Email.');
-  }
-
-  const transporter = createTransporter(config);
-  const fromName = config.smtp_from_name || 'OptimaCRM';
-  const fromEmail = config.smtp_from_email || config.smtp_user;
-
-  const signature = config.signature || '';
-  const signatureHtml = signature ? `<br><br><div style="color:#6b7280;font-size:13px;white-space:pre-line;border-top:1px solid #e5e7eb;padding-top:12px;margin-top:12px;">${escapeHtml(signature)}</div>` : '';
-
+export async function sendDevisEmail({ devis, pdfBuffer, destinataire, sujet, corps, lienSignature, userId = null }) {
+  const mailer = await resolveOutboundMailer(userId);
+  const signatureHtml = buildSignatureHtml(mailer.signature);
   const corpsHtml = escapeHtml(corps).replace(/\n/g, '<br>');
   const numero = devis.numero_devis || String(devis.id);
   const filename = `DEVIS-${numero}.pdf`;
+  const fromName = mailer.fromName;
 
-  // Bouton de signature en ligne, ajouté automatiquement si le lien est fourni
   const lienSignatureHtml = lienSignature ? `
             <div style="text-align:center;margin:24px 0 8px 0;">
               <a href="${lienSignature}" target="_blank"
@@ -236,10 +283,8 @@ export async function sendDevisEmail({ devis, pdfBuffer, destinataire, sujet, co
             </div>` : '';
 
   try {
-    await transporter.sendMail({
-      from: `"${fromName}" <${fromEmail}>`,
+    await dispatchMail(mailer, {
       to: destinataire,
-      replyTo: config.reply_to_email || fromEmail,
       subject: sujet,
       html: `
         <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;padding:20px;">
@@ -272,7 +317,7 @@ export async function sendDevisEmail({ devis, pdfBuffer, destinataire, sujet, co
       statut: 'envoyé',
     });
 
-    return { success: true };
+    return { success: true, mode: mailer.mode };
   } catch (err) {
     await logEmail({
       type_document: 'devis',

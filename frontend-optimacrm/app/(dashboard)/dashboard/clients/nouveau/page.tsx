@@ -6,8 +6,9 @@ import { api } from '@/lib/api';
 import type { ApiResponse, Client } from '@/lib/types';
 import ChampsPersonnalisesForm from '@/components/ChampsPersonnalisesForm';
 import { useSiretLookup } from '@/lib/hooks/useSiretLookup';
+import { clearDraft, getDraft, setDraft } from '@/lib/draft-store';
 
-const STORAGE_KEY = 'optimacrm_client_draft';
+const STORAGE_KEY = 'client_nouveau';
 
 interface ClientFormData {
   raison_sociale: string;
@@ -225,19 +226,12 @@ export default function NouveauClientPage() {
   }, []);
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        setForm({ ...DEFAULT_FORM, ...parsed });
-      }
-    } catch { /* ignore */ }
+    const saved = getDraft<Partial<ClientFormData>>(STORAGE_KEY);
+    if (saved) setForm({ ...DEFAULT_FORM, ...saved });
   }, []);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(form)); } catch { /* ignore */ }
-    }, 500);
+    const timer = setTimeout(() => setDraft(STORAGE_KEY, form), 500);
     return () => clearTimeout(timer);
   }, [form]);
 
@@ -366,7 +360,7 @@ export default function NouveauClientPage() {
         await api.put(`/champs-config/valeurs/CLIENT/${clientId}`, { valeurs: champsPersoValeurs });
       }
 
-      localStorage.removeItem(STORAGE_KEY);
+      clearDraft(STORAGE_KEY);
       setToast({ message: 'Client créé avec succès', type: 'success' });
 
       if (returnTo === 'devis-nouveau') {
@@ -443,7 +437,7 @@ export default function NouveauClientPage() {
       <div className="mb-8">
         <button
           onClick={() => {
-            localStorage.removeItem(STORAGE_KEY);
+            clearDraft(STORAGE_KEY);
             if (returnTo === 'devis-nouveau') {
               router.push('/dashboard/devis/nouveau');
             } else if (returnTo === 'devis-modifier' && returnDevisId) {
@@ -522,7 +516,6 @@ export default function NouveauClientPage() {
                       value={form.siret}
                       onChange={e => handleSiretChange(e.target.value)}
                       placeholder="14 chiffres"
-                      maxLength={14}
                       className={`${inputClass('siret')} pr-10`}
                     />
                     <div className="absolute right-3 top-1/2 -translate-y-1/2">
@@ -950,7 +943,7 @@ export default function NouveauClientPage() {
               if (step > 0) {
                 setStep(s => s - 1);
               } else {
-                localStorage.removeItem(STORAGE_KEY);
+                clearDraft(STORAGE_KEY);
                 if (returnTo === 'devis-nouveau') {
                   router.push('/dashboard/devis/nouveau');
                 } else if (returnTo === 'devis-modifier' && returnDevisId) {

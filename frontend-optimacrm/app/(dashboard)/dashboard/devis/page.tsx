@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { MenuAction } from '@/components/MenuAction';
 import type { Devis, DevisStats, PaginatedResponse, ApiResponse, StatutDevis } from '@/lib/types';
 
 interface ImportResult {
@@ -74,6 +75,7 @@ export default function DevisListPage() {
   const [loading, setLoading] = useState(true);
   const [searchDebounce, setSearchDebounce] = useState('');
   const [menuOpen, setMenuOpen] = useState<number | null>(null);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [importStep, setImportStep] = useState<1 | 2 | 3 | 4>(1);
   const [importFile, setImportFile] = useState<File | null>(null);
@@ -91,6 +93,15 @@ export default function DevisListPage() {
     const timer = setTimeout(() => setSearchDebounce(search), 300);
     return () => clearTimeout(timer);
   }, [search]);
+
+  useEffect(() => {
+    if (!actionsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActionsOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [actionsOpen]);
 
   useEffect(() => {
     api.get<ApiResponse<DevisStats>>('/devis/stats').then(r => setStats(r.data)).catch(() => {});
@@ -246,21 +257,47 @@ export default function DevisListPage() {
           </h1>
           <p className="mt-1 text-sm text-gray-500 ml-[52px]">Gérez vos devis et propositions commerciales</p>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={openImportModal}
-            className="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50 hover:border-gray-300 shadow-sm transition cursor-pointer"
-          >
-            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5" /></svg>
-            Importer XLS
-          </button>
-          <button
-            onClick={() => router.push('/dashboard/devis/nouveau')}
-            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-blue-500/25 hover:shadow-blue-500/40 hover:from-blue-700 hover:to-indigo-700 transition-all cursor-pointer"
-          >
-            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>
-            Nouveau devis
-          </button>
+        <div className="relative">
+          <div className="inline-flex items-stretch rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 shadow-lg shadow-blue-500/25">
+            <button
+              type="button"
+              onClick={() => router.push('/dashboard/devis/nouveau')}
+              className="inline-flex items-center gap-2 rounded-l-xl px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10 transition cursor-pointer"
+            >
+              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+              </svg>
+              Nouveau devis
+            </button>
+            <button
+              type="button"
+              aria-label="Autres actions"
+              aria-haspopup="menu"
+              aria-expanded={actionsOpen}
+              onClick={() => setActionsOpen((open) => !open)}
+              className="inline-flex items-center rounded-r-xl border-l border-white/20 px-2.5 text-white hover:bg-white/10 transition cursor-pointer"
+            >
+              <svg className={`h-4 w-4 transition-transform ${actionsOpen ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" strokeWidth={2.25} stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" />
+              </svg>
+            </button>
+          </div>
+
+          {actionsOpen && (
+            <>
+              <div className="fixed inset-0 z-20" onClick={() => setActionsOpen(false)} />
+              <div role="menu" className="absolute right-0 z-30 mt-2 w-72 origin-top-right rounded-2xl border border-gray-100 bg-white p-1.5 shadow-xl shadow-gray-900/10">
+                <p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-gray-400">Actions</p>
+                <MenuAction
+                  tone="bg-slate-100 text-slate-600"
+                  title="Importer XLS"
+                  hint="Fichier Excel de devis"
+                  icon={<path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5" />}
+                  onClick={() => { setActionsOpen(false); openImportModal(); }}
+                />
+              </div>
+            </>
+          )}
         </div>
       </div>
 

@@ -5,6 +5,7 @@ import { useRouter, useParams } from 'next/navigation';
 import Link from 'next/link';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { formatMontantLigne } from '@/lib/utils/formatNumber';
 import type { FactureDetail, FactureLigne, ApiResponse, StatutFacture, EmailTemplate, AvoirsPossibles, AvoirsFacture, Avoir } from '@/lib/types';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api';
@@ -304,7 +305,7 @@ function LineEditModal({ ligne, onClose, onSave }: {
             </div>
             <div>
               <label className={labelCls}>Prix unitaire HT *</label>
-              <input type="number" value={form.prix_unitaire} onChange={e => set('prix_unitaire', parseFloat(e.target.value) || 0)} step="0.0001" min="0" className={inputCls} />
+              <input type="number" value={form.prix_unitaire} onChange={e => set('prix_unitaire', parseFloat(e.target.value) || 0)} step="any" min="0" className={inputCls} />
             </div>
           </div>
 
@@ -933,7 +934,7 @@ export default function FactureDetailPage() {
                         <td className="px-4 py-3 text-center text-sm text-gray-600">{isRegul ? '' : l.quantite}</td>
                         <td className="px-4 py-3 text-right text-sm text-gray-600">{isRegul ? '' : `${fmtPU(l.prix_unitaire)} €`}</td>
                         <td className="px-4 py-3 text-center text-sm text-gray-500">{remStr}</td>
-                        <td className="px-4 py-3 text-right text-sm font-semibold text-gray-900">{fmt(l.total_ht)} €</td>
+                        <td className="px-4 py-3 text-right text-sm font-semibold text-gray-900">{formatMontantLigne(l.total_ht)}</td>
                         {isEditable && (
                           <td className="px-3 py-3 text-center">
                             <div className="flex items-center justify-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">

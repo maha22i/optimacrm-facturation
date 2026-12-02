@@ -121,8 +121,8 @@ test('solo BHI — premier relevé : FORF1 + FORF2 + services, aucune régul', a
   assert.equal(res.total_ht, 193.98);
   assert.deepEqual(res.lignes.map(l => l.reference), ['FORF1', 'FORF2', 'CNTC', 'AUT']);
   assert.equal(Number(refs(res, 'FORF1')[0].quantite), 3189);
-  assert.equal(Number(refs(res, 'FORF1')[0].total_ht), 29.70);
-  assert.equal(Number(refs(res, 'FORF2')[0].total_ht), 50.28);
+  assert.equal(Number(refs(res, 'FORF1')[0].total_ht), 29.699157);
+  assert.equal(Number(refs(res, 'FORF2')[0].total_ht), 50.28318);
 });
 
 test('solo BHI — dépassement : régul unique au montant pré-calculé du relevé', async () => {
@@ -161,8 +161,8 @@ test('lot 0743 — un seul forfait facturé pour les 5 machines', async () => {
   assert.equal(refs(res, 'FORF1').length, 1);
   assert.equal(refs(res, 'FORF2').length, 1);
   assert.equal(Number(refs(res, 'FORF1')[0].quantite), 6000);
-  assert.equal(Number(refs(res, 'FORF1')[0].total_ht), 45.32);
-  assert.equal(Number(refs(res, 'FORF2')[0].total_ht), 339.99);
+  assert.equal(Number(refs(res, 'FORF1')[0].total_ht), 45.318);
+  assert.equal(Number(refs(res, 'FORF2')[0].total_ht), 339.9885);
 });
 
 test('lot 0743 — régul unique sur la consommation cumulée du lot', async () => {
@@ -172,7 +172,7 @@ test('lot 0743 — régul unique sur la consommation cumulée du lot', async () 
   assert.equal(regul.length, 1, 'une seule régularisation pour tout le lot');
   assert.equal(Number(regul[0].quantite), 1000, '7000 consommées - 6000 de forfait');
   assert.equal(Number(regul[0].prix_unitaire), 0.007553, 'coût copie de la principale');
-  assert.equal(Number(regul[0].total_ht), 7.55);
+  assert.equal(Number(regul[0].total_ht), 7.553);
   assert.equal(refs(res, 'REGUL_COUL').length, 0, '4000 couleur sous le forfait de 4500');
 });
 

@@ -15,6 +15,22 @@ export function formatMontant(val: string | number | null | undefined): string {
   }) + ' \u20AC';
 }
 
+/**
+ * Total HT d'une ligne (PU × quantité, non arrondi) : affiche toutes les
+ * décimales significatives, entre 2 et 10. 0.006 → « 0,006 € », 299 → « 299,00 € ».
+ */
+export function formatMontantLigne(val: string | number | null | undefined): string {
+  if (val === null || val === undefined || val === '') return '—';
+  const num = parseFloat(String(val));
+  if (!Number.isFinite(num)) return '—';
+  const frac = Math.abs(num).toFixed(10).replace(/0+$/, '').split('.')[1] || '';
+  const decimals = Math.min(10, Math.max(2, frac.length));
+  return num.toLocaleString('fr-FR', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  }) + ' \u20AC';
+}
+
 export function formatDatetime(date: string | null | undefined): string {
   if (!date) return '—';
   return new Date(date).toLocaleDateString('fr-FR', {
@@ -46,6 +62,11 @@ export function statutColor(statut: string): string {
     'En stock': 'bg-gray-100 text-gray-600',
     'En panne': 'bg-red-100 text-red-700',
     'Retiré': 'bg-gray-100 text-gray-500',
+    'ENVOYE': 'bg-amber-100 text-amber-700',
+    'ACCEPTE': 'bg-green-100 text-green-700',
+    'REFUSE': 'bg-red-100 text-red-700',
+    'EXPIRE': 'bg-gray-100 text-gray-500',
+    'FACTURE': 'bg-blue-100 text-blue-700',
   };
   return map[statut] || 'bg-gray-100 text-gray-700';
 }
@@ -80,8 +101,25 @@ export function statutDotColor(statut: string): string {
     'En stock': 'bg-gray-400',
     'En panne': 'bg-red-500',
     'Retiré': 'bg-gray-400',
+    'ENVOYE': 'bg-amber-500',
+    'ACCEPTE': 'bg-emerald-500',
+    'REFUSE': 'bg-red-500',
+    'EXPIRE': 'bg-gray-400',
+    'FACTURE': 'bg-blue-500',
   };
   return map[statut] || 'bg-gray-400';
+}
+
+const DEVIS_STATUT_LABELS: Record<string, string> = {
+  ENVOYE: 'En attente',
+  ACCEPTE: 'Accepté',
+  REFUSE: 'Refusé',
+  EXPIRE: 'Expiré',
+  FACTURE: 'Facturé',
+};
+
+export function devisStatutLabel(statut: string): string {
+  return DEVIS_STATUT_LABELS[statut] || statut;
 }
 
 export function prioriteDotColor(priorite: string): string {

@@ -4,6 +4,9 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useRouter, useParams, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
+import SocieteEntete from '@/components/SocieteEntete';
+import DecimalInput from '@/components/DecimalInput';
+import { formatMontantLigne } from '@/lib/utils/formatNumber';
 import { lignesAfficheesPourDevis, objetOuSyntheseImport } from '@/lib/devisImportView';
 import type {
   ApiResponse,
@@ -722,18 +725,16 @@ export default function ModifierDevisPage() {
     try {
       const payload = buildPayload();
       await api.put<ApiResponse<Devis>>(`/devis/${devisId}`, payload);
-      await api.post<ApiResponse<Devis>>(`/devis/${devisId}/envoyer`, {});
-      setStatut('ENVOYE');
+      dirtyRef.current = false;
       setDirty(false);
       setLastSaved(new Date());
-      setToast({ message: 'Devis envoyé au client avec succès', type: 'success' });
+      router.push(`/dashboard/devis/${devisId}?envoyer=1`);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Erreur lors de l\'envoi';
       setToast({ message, type: 'error' });
-    } finally {
       setSending(false);
     }
-  }, [clientId, nomClientLibre, objet, buildPayload, devisId]);
+  }, [clientId, nomClientLibre, objet, buildPayload, devisId, router]);
 
   // --- Autosave toutes les 30s ---
   useEffect(() => {
@@ -888,11 +889,7 @@ export default function ModifierDevisPage() {
           {/* --- En-tête émetteur + dates --- */}
           <div className={`${cardClass} p-6`}>
             <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-6">
-              <div>
-                <h2 className="text-lg font-bold text-gray-900">Groupe Innov</h2>
-                <p className="text-sm text-gray-500 mt-1">14 place Georges Pompidou</p>
-                <p className="text-sm text-gray-500">93160 Noisy le Grand</p>
-              </div>
+              <SocieteEntete />
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:w-auto">
                 <div>
                   <label className={labelClass}>Date d&apos;émission</label>
@@ -1149,14 +1146,12 @@ export default function ModifierDevisPage() {
                           </div>
                         </td>
                         <td className="px-2 py-3 align-top">
-                          <input
-                            type="number"
+                          <DecimalInput
                             min={0}
-                            step="0.01"
-                            value={ligne.quantite || ''}
-                            onChange={e => updateLigne(idx, 'quantite', e.target.value === '' ? 0 : parseFloat(e.target.value))}
-                            onBlur={e => { if (e.target.value === '') updateLigne(idx, 'quantite', 0); }}
-                            className="w-full bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-2 text-sm text-gray-900 text-center outline-none focus:bg-white focus:border-blue-400 focus:ring-1 focus:ring-blue-500/20 transition [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            maxDecimals={10}
+                            value={ligne.quantite}
+                            onChange={n => updateLigne(idx, 'quantite', n)}
+                            className="w-full bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-2 text-sm text-gray-900 text-center outline-none focus:bg-white focus:border-blue-400 focus:ring-1 focus:ring-blue-500/20 transition"
                           />
                         </td>
                         <td className="px-2 py-3 align-top">
@@ -1171,15 +1166,14 @@ export default function ModifierDevisPage() {
                           </select>
                         </td>
                         <td className="px-2 py-3 align-top">
-                          <input
-                            type="number"
+                          <DecimalInput
                             min={0}
-                            step="0.01"
-                            value={ligne.prix_unitaire_ht || ''}
-                            onChange={e => updateLigne(idx, 'prix_unitaire_ht', e.target.value === '' ? 0 : parseFloat(e.target.value))}
-                            onBlur={e => { if (e.target.value === '') updateLigne(idx, 'prix_unitaire_ht', 0); }}
-                            placeholder="0,00"
-                            className="w-full bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-2 text-sm text-gray-900 text-right outline-none focus:bg-white focus:border-blue-400 focus:ring-1 focus:ring-blue-500/20 transition [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            maxDecimals={10}
+                            value={ligne.prix_unitaire_ht}
+                            onChange={n => updateLigne(idx, 'prix_unitaire_ht', n)}
+                            placeholder="0,0045"
+                            clearZeroOnFocus
+                            className="w-full bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-2 text-sm text-gray-900 text-right outline-none focus:bg-white focus:border-blue-400 focus:ring-1 focus:ring-blue-500/20 transition"
                           />
                         </td>
                         <td className="px-2 py-3 align-top">
@@ -1217,7 +1211,7 @@ export default function ModifierDevisPage() {
                         </td>
                         <td className="px-3 py-3 align-top">
                           <p className="text-sm text-right font-semibold text-gray-900 py-2 whitespace-nowrap">
-                            {fmtNum(computed.montant_ht)} €
+                            {formatMontantLigne(computed.montant_ht)}
                           </p>
                         </td>
                         <td className="px-2 py-3 align-top">

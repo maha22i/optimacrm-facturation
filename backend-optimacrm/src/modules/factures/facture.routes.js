@@ -94,6 +94,7 @@ router.post('/generer-lot', checkPermission('factures_write'), ctrl.executerGene
 
 // ── Actions en masse ──────────────────────────────────────────────────────
 router.post('/valider-lot', checkPermission('factures_write'), ctrl.validerLot);
+router.post('/annuler-lot', checkPermission('factures_write'), ctrl.annulerLot);
 router.post('/envoyer-lot', checkPermission('factures_write'), ctrl.envoyerLot);
 router.post('/telecharger-lot', checkPermission('factures_write'), ctrl.telechargerLot);
 router.post('/supprimer-lot', checkPermission('factures_delete'), ctrl.supprimerLot);

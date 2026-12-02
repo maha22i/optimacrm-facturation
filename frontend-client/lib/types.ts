@@ -5,6 +5,7 @@ export interface ClientUser {
   last_name: string;
   role: 'client';
   client_id: number;
+  must_change_password?: boolean;
 }
 
 export interface ApiResponse<T> {
@@ -36,6 +37,7 @@ export interface Branding {
 export interface DashboardData {
   factures_en_attente: number;
   tickets_ouverts: number;
+  devis_en_attente: number;
   derniere_facture: {
     numero_facture: string;
     total_ttc: string;
@@ -91,6 +93,47 @@ export interface FactureLigne {
   total_ht: string;
   type_ligne: string;
   reference: string;
+}
+
+export interface Devis {
+  id: number;
+  numero_devis: string;
+  objet: string;
+  statut: string;
+  date_creation: string;
+  date_emission: string | null;
+  date_validite: string;
+  montant_ht: string;
+  montant_ttc: string;
+  lien_signature: string | null;
+}
+
+export interface DevisDetail extends Devis {
+  date_acceptation: string | null;
+  date_signature: string | null;
+  reference_client: string | null;
+  conditions_paiement: string;
+  mode_paiement: string;
+  message_client: string | null;
+  montant_remise: string;
+  montant_ht_apres_remise: string;
+  montant_tva: string;
+  lignes: DevisLigne[];
+}
+
+export interface DevisLigne {
+  type: string;
+  reference: string | null;
+  designation: string | null;
+  description_detaillee: string | null;
+  unite: string | null;
+  quantite: string;
+  prix_unitaire_ht: string;
+  remise_ligne_type: string;
+  remise_ligne_valeur: string;
+  taux_tva: string;
+  montant_ht: string;
+  est_optionnel: boolean;
 }
 
 export interface Ticket {

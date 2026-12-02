@@ -32,6 +32,7 @@
     "nodemailer": "^8.0.5",
     "pg": "^8.19.0",
     "puppeteer": "^24.41.0",
+    "qrcode": "^1.5.4",
     "swagger-ui-express": "^5.0.1",
     "xlsx": "^0.18.5"
   },

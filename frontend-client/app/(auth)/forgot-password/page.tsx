@@ -43,7 +43,7 @@ export default function ForgotPasswordPage() {
         </p>
         <Link
           href="/login"
-          className="mt-7 inline-flex items-center gap-1.5 text-sm font-medium text-indigo-600 hover:text-indigo-700"
+          className="mt-7 inline-flex items-center gap-1.5 text-sm font-medium text-(color:--auth-primary) hover:text-(color:--auth-primary-hover)"
         >
           <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
@@ -91,7 +91,7 @@ export default function ForgotPasswordPage() {
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full rounded-xl border border-gray-200 bg-gray-50/60 py-2.5 pl-10 pr-3.5 text-sm text-gray-900 outline-none transition-all placeholder:text-gray-400 focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-500/10"
+              className="w-full rounded-xl border border-gray-200 bg-gray-50/60 py-2.5 pl-10 pr-3.5 text-sm text-gray-900 outline-none transition-all placeholder:text-gray-400 focus:border-(color:--auth-focus) focus:bg-white focus:ring-4 focus:ring-(color:--auth-focus)/10"
               placeholder="vous@entreprise.com"
             />
           </div>
@@ -100,7 +100,7 @@ export default function ForgotPasswordPage() {
         <button
           type="submit"
           disabled={loading}
-          className="group relative w-full overflow-hidden rounded-xl bg-gradient-to-r from-indigo-600 to-fuchsia-600 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-500/25 transition-all hover:shadow-xl hover:shadow-indigo-500/30 hover:brightness-110 focus:outline-none focus:ring-4 focus:ring-indigo-500/30 disabled:cursor-not-allowed disabled:opacity-60"
+          className="group relative w-full overflow-hidden rounded-xl bg-gradient-to-r from-(--auth-primary) to-(--auth-accent) py-2.5 text-sm font-semibold text-white shadow-lg shadow-(color:--auth-focus)/25 transition-all hover:shadow-xl hover:shadow-(color:--auth-focus)/30 hover:brightness-110 focus:outline-none focus:ring-4 focus:ring-(color:--auth-focus)/30 disabled:cursor-not-allowed disabled:opacity-60"
         >
           <span className="relative z-10 flex items-center justify-center gap-2">
             {loading ? (

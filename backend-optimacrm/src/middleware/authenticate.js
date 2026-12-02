@@ -1,16 +1,30 @@
 import jwt from 'jsonwebtoken';
 import { query } from '../config/database.js';
 import { ApiError } from '../utils/ApiError.js';
+import {
+  assertSessionPayload, signSessionToken, setSessionCookie, BACKGROUND_REQUEST_HEADER,
+  CRM_COOKIE, CLIENT_COOKIE,
+} from '../config/session.js';
 
-export async function authenticate(req, _res, next) {
+export const authenticate = createAuthenticate(CRM_COOKIE);
+export const authenticateClient = createAuthenticate(CLIENT_COOKIE);
+
+function createAuthenticate(cookieName) {
+  return (req, res, next) => authenticateWith(cookieName, req, res, next);
+}
+
+async function authenticateWith(cookieName, req, res, next) {
   try {
     const header = req.headers.authorization;
-    const token = req.cookies?.token || (header?.startsWith('Bearer ') ? header.split(' ')[1] : null);
+    const cookieToken = req.cookies?.[cookieName];
+    const fromCookie = !!cookieToken;
+    const token = cookieToken || (header?.startsWith('Bearer ') ? header.split(' ')[1] : null);
 
     if (!token) {
       throw ApiError.unauthorized('Access token required');
     }
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    assertSessionPayload(decoded);
 
     // LEFT JOIN (pas INNER) : tenant_id est NULL pour un super_admin — un
     // INNER JOIN ferait disparaître sa ligne du résultat (donc "User not
@@ -22,7 +36,7 @@ export async function authenticate(req, _res, next) {
     const [userResult, permResult] = await Promise.all([
       query(
         `SELECT u.id, u.email, u.first_name, u.last_name, u.role, u.is_active, u.tenant_id,
-                u.client_id,
+                u.client_id, u.must_change_password,
                 t.statut AS tenant_statut, t.modules_actifs AS tenant_modules_actifs
          FROM users u
          LEFT JOIN tenants t ON t.id = u.tenant_id
@@ -63,10 +77,17 @@ export async function authenticate(req, _res, next) {
 
     req.user = user;
     req.user.permissions = permResult.rows.map(r => r.permission);
+    req.session = decoded;
+
+    if (fromCookie && !req.headers[BACKGROUND_REQUEST_HEADER]) {
+      setSessionCookie(res, signSessionToken({
+        userId: decoded.userId, role: decoded.role, authTime: decoded.auth_time,
+      }), cookieName);
+    }
     next();
   } catch (error) {
-    if (error.name === 'JsonWebTokenError') return next(ApiError.unauthorized('Invalid token'));
-    if (error.name === 'TokenExpiredError') return next(ApiError.unauthorized('Token expired'));
+    if (error.name === 'JsonWebTokenError') return next(ApiError.unauthorized('Session invalide'));
+    if (error.name === 'TokenExpiredError') return next(ApiError.unauthorized('Session expirée'));
     next(error);
   }
 }

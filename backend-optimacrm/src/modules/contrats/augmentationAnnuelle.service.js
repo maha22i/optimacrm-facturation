@@ -1,5 +1,6 @@
 import { query, pool, getClient } from '../../config/database.js';
 import { toDateStr, addMonthsUTC } from '../../utils/dateUtils.js';
+import { normaliserServices } from './lignesMachine.service.js';
 
 // ---------------------------------------------------------------------------
 // Augmentation annuelle des tarifs d'un contrat.
@@ -145,7 +146,7 @@ async function appliquerCoefficient(dbClient, contrat, coefficient) {
 
   const colonnesMachine = CHAMPS_MACHINE.map(c => c.champ).join(', ');
   const { rows: machines } = await dbClient.query(
-    `SELECT id, numero_serie, designation, ${colonnesMachine}
+    `SELECT id, numero_serie, designation, services, ${colonnesMachine}
      FROM contrat_machines WHERE contrat_id = $1 ORDER BY id`,
     [contrat.id],
   );
@@ -169,6 +170,31 @@ async function appliquerCoefficient(dbClient, contrat, coefficient) {
         avant,
         apres,
       });
+    }
+
+    const services = normaliserServices(machine.services);
+    const detailsServices = [];
+    const augmentes = services.map(s => {
+      if (s.montant <= 0) return s;
+      const apres = arrondir(s.montant * coefficient, DECIMALES_TARIF);
+      if (apres !== s.montant) {
+        detailsServices.push({
+          cible: 'machine_contrat',
+          cible_id: machine.id,
+          libelle: `Service « ${s.libelle} » — ${machine.numero_serie}`,
+          champ: 'services',
+          avant: s.montant,
+          apres,
+        });
+      }
+      return { ...s, montant: apres };
+    });
+    if (detailsServices.length > 0) {
+      await dbClient.query(
+        'UPDATE contrat_machines SET services = $1, updated_at = NOW() WHERE id = $2',
+        [JSON.stringify(augmentes), machine.id],
+      );
+      details.push(...detailsServices);
     }
   }
 

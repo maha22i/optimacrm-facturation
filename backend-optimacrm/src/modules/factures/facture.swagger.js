@@ -351,6 +351,15 @@ export const factureSwaggerPaths = {
       responses: { ...res200('Résultat de la validation en lot'), ...resErr(400, 401) },
     },
   },
+  '/api/factures/annuler-lot': {
+    post: {
+      tags: ['Factures - Actions en masse'],
+      summary: 'Annuler plusieurs factures en lot (les factures déjà annulées sont ignorées)',
+      security: bearer,
+      requestBody: jsonBody('LotIdsRequest'),
+      responses: { ...res200('Résultat de l\'annulation en lot'), ...resErr(400, 401) },
+    },
+  },
   '/api/factures/envoyer-lot': {
     post: {
       tags: ['Factures - Actions en masse'],

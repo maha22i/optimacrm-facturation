@@ -275,7 +275,7 @@ export async function genererFacturesAbonnement(dateFacturation, contratIds, use
           if (pu === 0) continue;
 
           const remPct = parseFloat(cl.remise_pourcentage) || 0;
-          const totalHt = Math.round(qte * pu * (1 - remPct / 100) * 100) / 100;
+          const totalHt = qte * pu * (1 - remPct / 100);
 
           const typeMap = {
             'Forfait Fixe': 'ABONNEMENT', 'Forfait Mobile': 'ABONNEMENT', 'Lien Internet': 'ABONNEMENT',
@@ -450,7 +450,7 @@ export async function simulerFactureAbonnement(contratId, dateFacturation) {
       const pu = parseFloat(cl.prix_unitaire_ht) || 0;
       if (pu === 0) continue;
       const remPct = parseFloat(cl.remise_pourcentage) || 0;
-      const totalHt = Math.round(qte * pu * (1 - remPct / 100) * 100) / 100;
+      const totalHt = qte * pu * (1 - remPct / 100);
 
       lignes.push({
         categorie,

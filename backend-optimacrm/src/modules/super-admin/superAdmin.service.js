@@ -1,6 +1,7 @@
 import { query } from '../../config/database.js';
 import { ApiError } from '../../utils/ApiError.js';
 import * as activityLogService from '../activity-logs/activityLog.service.js';
+import { portalUrlForSlug } from '../../config/clientPortal.js';
 
 const TENANT_FIELDS = 'id, nom, slug, statut, modules_actifs, created_at, updated_at';
 
@@ -21,15 +22,23 @@ async function getTenantOrThrow(id) {
 // de `users`/`clients`/`factures` retombe sur son escape clause et renverrait
 // TOUT sans ce WHERE explicite.
 // ---------------------------------------------------------------------------
+// `users` ne compte que l'équipe du tenant : les comptes de l'espace client
+// (role = 'client') sont comptés à part dans `comptes_portail`.
 async function getTenantStats(tenantId) {
   const [usersRes, clientsRes, facturesRes] = await Promise.all([
-    query('SELECT COUNT(*)::int AS count FROM users WHERE tenant_id = $1', [tenantId]),
+    query(
+      `SELECT COUNT(*) FILTER (WHERE role <> 'client')::int AS equipe,
+              COUNT(*) FILTER (WHERE role = 'client')::int AS portail
+       FROM users WHERE tenant_id = $1`,
+      [tenantId],
+    ),
     query('SELECT COUNT(*)::int AS count FROM clients WHERE tenant_id = $1', [tenantId]),
     query('SELECT COUNT(*)::int AS count FROM factures WHERE tenant_id = $1', [tenantId]),
   ]);
 
   return {
-    users: usersRes.rows[0].count,
+    users: usersRes.rows[0].equipe,
+    comptes_portail: usersRes.rows[0].portail,
     clients: clientsRes.rows[0].count,
     factures: facturesRes.rows[0].count,
   };
@@ -75,19 +84,31 @@ export async function createTenant({ nom, slug, statut = 'actif' }) {
 export async function getTenantById(id) {
   const tenant = await getTenantOrThrow(id);
 
-  const [stats, usersRes] = await Promise.all([
+  const [stats, usersRes, comptesRes] = await Promise.all([
     getTenantStats(id),
     query(
-      `SELECT id, email, first_name, last_name, role, is_active, last_login_at
-       FROM users WHERE tenant_id = $1 ORDER BY created_at`,
+      `SELECT id, email, first_name, last_name, role, is_active, last_login_at, created_at
+       FROM users WHERE tenant_id = $1 AND role <> 'client' ORDER BY created_at`,
+      [id],
+    ),
+    query(
+      `SELECT u.id, u.email, u.first_name, u.last_name, u.is_active, u.last_login_at,
+              u.must_change_password, u.temp_password_expires_at, u.created_at,
+              c.id AS client_id, c.numero_client, c.raison_sociale AS client_raison_sociale
+       FROM users u
+       LEFT JOIN clients c ON c.id = u.client_id AND c.tenant_id = u.tenant_id
+       WHERE u.tenant_id = $1 AND u.role = 'client'
+       ORDER BY c.raison_sociale NULLS LAST, u.email`,
       [id],
     ),
   ]);
 
   return {
     ...tenant,
+    portail_url: portalUrlForSlug(tenant.slug),
     stats,
     users: usersRes.rows,
+    comptes_portail: comptesRes.rows,
   };
 }
 
@@ -214,7 +235,8 @@ export async function updateTenant(id, { nom, slug }) {
     `UPDATE tenants SET ${sets.join(', ')} WHERE id = $${i} RETURNING ${TENANT_FIELDS}`,
     vals,
   );
-  return result.rows[0];
+  const tenant = result.rows[0];
+  return { ...tenant, portail_url: portalUrlForSlug(tenant.slug) };
 }
 
 // setStatut() est interne : les controllers passent par suspendTenant()/

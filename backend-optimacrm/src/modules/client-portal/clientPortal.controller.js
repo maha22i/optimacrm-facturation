@@ -1,5 +1,4 @@
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { query, runWithTenantContext } from '../../config/database.js';
 import { ApiError } from '../../utils/ApiError.js';
@@ -9,6 +8,10 @@ import * as authService from '../auth/auth.service.js';
 import * as activityLog from '../activity-logs/activityLog.service.js';
 import { MODULES } from '../../config/activityModules.js';
 import { generateFacturePdf } from '../factures/pdf.service.js';
+import { generateContratPdf } from '../contrats/contrat.pdf.service.js';
+import { generateDevisPdf } from '../devis/pdf.service.js';
+import { signSessionToken, setSessionCookie, clearSessionCookie, CLIENT_COOKIE } from '../../config/session.js';
+import { lienPortail } from './clientPortal.links.js';
 
 // Les actions du portail sont rangées dans leur propre module pour rester
 // distinguables de celles des utilisateurs internes.
@@ -34,14 +37,6 @@ function logPortail({ tenantId, user, req, action, description, details, statut 
 // ---------------------------------------------------------------------------
 // Auth
 // ---------------------------------------------------------------------------
-
-const COOKIE_OPTIONS = {
-  httpOnly: true,
-  secure: process.env.NODE_ENV === 'production',
-  sameSite: 'lax',
-  maxAge: 24 * 60 * 60 * 1000,
-  path: '/',
-};
 
 export async function login(req, res, next) {
   try {
@@ -80,10 +75,13 @@ export async function login(req, res, next) {
 
     const valid = await bcrypt.compare(password, user.password);
     if (!valid) await refuser('mot de passe incorrect', ApiError.unauthorized('Identifiants invalides'));
+    if (user.must_change_password && user.temp_password_expires_at && new Date(user.temp_password_expires_at) < new Date()) {
+      await refuser('mot de passe temporaire expiré', ApiError.unauthorized(
+        'Votre mot de passe temporaire a expiré. Demandez une nouvelle invitation ou utilisez « Mot de passe oublié ».',
+      ));
+    }
 
-    const token = jwt.sign({ userId: user.id, role: user.role }, process.env.JWT_SECRET, {
-      expiresIn: process.env.JWT_EXPIRES_IN || '24h',
-    });
+    const token = signSessionToken({ userId: user.id, role: user.role });
 
     await logPortail({
       tenantId: user.tenant_id, user, req,
@@ -92,7 +90,7 @@ export async function login(req, res, next) {
       details: { email: user.email, client_id: user.client_id },
     });
 
-    res.cookie('token', token, COOKIE_OPTIONS);
+    setSessionCookie(res, token, CLIENT_COOKIE);
     sendSuccess(res, {
       user: {
         id: user.id,
@@ -101,6 +99,7 @@ export async function login(req, res, next) {
         last_name: user.last_name,
         role: user.role,
         client_id: user.client_id,
+        must_change_password: user.must_change_password,
       },
     }, 'Connexion réussie');
   } catch (err) { next(err); }
@@ -109,7 +108,7 @@ export async function login(req, res, next) {
 export async function logout(req, res) {
   // Route publique : l'identité n'est portée que par le cookie, encore présent
   // à ce stade. Un token expiré reste exploitable pour nommer l'auteur.
-  const identite = await authService.getIdentiteDepuisToken(req.cookies?.token);
+  const identite = await authService.getIdentiteDepuisToken(req.cookies?.[CLIENT_COOKIE]);
   if (identite) {
     await logPortail({
       tenantId: identite.tenant_id, user: identite, req,
@@ -118,14 +117,14 @@ export async function logout(req, res) {
     });
   }
 
-  res.clearCookie('token', { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/' });
+  clearSessionCookie(res, CLIENT_COOKIE);
   sendSuccess(res, null, 'Déconnecté');
 }
 
 export async function getProfile(req, res, next) {
   try {
     const { rows: [user] } = await query(
-      `SELECT u.id, u.email, u.first_name, u.last_name, u.role, u.client_id,
+      `SELECT u.id, u.email, u.first_name, u.last_name, u.role, u.client_id, u.must_change_password,
               c.raison_sociale AS client_raison_sociale, c.numero_client AS client_code
        FROM users u
        LEFT JOIN clients c ON c.id = u.client_id
@@ -154,13 +153,24 @@ export async function changePassword(req, res, next) {
       });
       throw ApiError.unauthorized('Mot de passe actuel incorrect');
     }
+    if (old_password === new_password) {
+      throw ApiError.badRequest('Le nouveau mot de passe doit être différent de l\'actuel');
+    }
 
+    const premiereConnexion = req.user.must_change_password;
     const hashed = await bcrypt.hash(new_password, 12);
-    await query('UPDATE users SET password = $1, updated_at = NOW() WHERE id = $2', [hashed, req.user.id]);
+    await query(
+      `UPDATE users
+       SET password = $1, must_change_password = false, temp_password_expires_at = NULL, updated_at = NOW()
+       WHERE id = $2`,
+      [hashed, req.user.id],
+    );
     await activityLog.logRequest(req, {
-      action: 'mot_de_passe_modifie',
+      action: premiereConnexion ? 'compte_client_active' : 'mot_de_passe_modifie',
       module: MODULES.ESPACE_CLIENT,
-      description: `Changement du mot de passe de l'espace client de ${activityLog.getUserName(req.user)}`,
+      description: premiereConnexion
+        ? `Activation de l'espace client par ${activityLog.getUserName(req.user)} (mot de passe personnel choisi)`
+        : `Changement du mot de passe de l'espace client de ${activityLog.getUserName(req.user)}`,
       entityType: 'espace_client',
     });
     sendSuccess(res, null, 'Mot de passe modifié');
@@ -241,18 +251,23 @@ export async function forgotPassword(req, res, next) {
 
     try {
       await runWithTenantContext(user.tenant_id, async () => {
-        const { getEmailConfigRaw, createTransporter, logEmail, escapeHtml } = await import('../email/email.service.js');
-        const config = await getEmailConfigRaw();
-        if (!config || !config.est_configure) {
+        const { createTransporter, logEmail, escapeHtml } = await import('../email/email.service.js');
+        const { resolveSystemMailConfig } = await import('../email/platformEmail.service.js');
+        const smtp = await resolveSystemMailConfig();
+        if (!smtp) {
           // Problème de configuration côté société, jamais exposé au client
           // (voir règle de sécurité n°1 ci-dessus) — uniquement journalisé.
-          console.error(`[ForgotPassword] SMTP non configuré (tenant ${user.tenant_id})`);
+          console.error(`[ForgotPassword] Ni SMTP tenant ni SMTP plateforme configuré (tenant ${user.tenant_id})`);
           return;
         }
+        const { config } = smtp;
 
-        const portalUrl = process.env.CLIENT_PORTAL_URL || 'http://localhost:3002';
-        const resetLink = `${portalUrl}/reset-password?token=${rawToken}`;
-        const fromName = config.smtp_from_name || 'OptimaCRM';
+        const resetLink = await lienPortail('/reset-password', { token: rawToken });
+        // Via le SMTP plateforme, l'email porte quand même le nom du tenant.
+        const { rows: [tenant] } = smtp.source === 'plateforme'
+          ? await query('SELECT nom FROM tenants WHERE id = $1', [user.tenant_id])
+          : { rows: [] };
+        const fromName = tenant?.nom || config.smtp_from_name || 'OptimaCRM';
         const fromEmail = config.smtp_from_email || config.smtp_user;
         const transporter = createTransporter(config);
 
@@ -331,7 +346,8 @@ export async function resetPassword(req, res, next) {
     await runWithTenantContext(user.tenant_id, async () => {
       await query(
         `UPDATE users
-         SET password = $1, password_reset_token_hash = NULL, password_reset_expires_at = NULL, updated_at = NOW()
+         SET password = $1, password_reset_token_hash = NULL, password_reset_expires_at = NULL,
+             must_change_password = false, temp_password_expires_at = NULL, updated_at = NOW()
          WHERE id = $2`,
         [hashedPassword, user.id],
       );
@@ -354,6 +370,21 @@ export async function resetPassword(req, res, next) {
 export async function getBranding(req, res, next) {
   try {
     const branding = await service.getBranding();
+    sendSuccess(res, branding);
+  } catch (err) { next(err); }
+}
+
+// Même format que les slugs acceptés à la création d'un tenant.
+const TENANT_SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+// Route publique : habille les pages de connexion avant toute session.
+export async function getPublicBranding(req, res, next) {
+  try {
+    const slug = String(req.params.slug || '').toLowerCase();
+    const branding = slug.length <= 100 && TENANT_SLUG_RE.test(slug)
+      ? await service.getPublicBranding(slug)
+      : null;
+    if (!branding) throw ApiError.notFound('Espace client introuvable');
     sendSuccess(res, branding);
   } catch (err) { next(err); }
 }
@@ -414,6 +445,40 @@ export async function getFacturePdf(req, res, next) {
     const { pdf, facture } = await generateFacturePdf(parseInt(req.params.id));
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="${facture.numero_facture}.pdf"`);
+    res.send(pdf);
+  } catch (err) { next(err); }
+}
+
+// ---------------------------------------------------------------------------
+// Devis
+// ---------------------------------------------------------------------------
+
+export async function listDevis(req, res, next) {
+  try {
+    const page = Math.max(1, parseInt(req.query.page) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
+    const { devis, pagination } = await service.listDevis(req.clientId, {
+      page, limit,
+      statut: req.query.statut,
+      search: req.query.search,
+    });
+    sendPaginated(res, devis, pagination);
+  } catch (err) { next(err); }
+}
+
+export async function getDevis(req, res, next) {
+  try {
+    const devis = await service.getDevis(req.clientId, parseInt(req.params.id));
+    sendSuccess(res, devis);
+  } catch (err) { next(err); }
+}
+
+export async function getDevisPdf(req, res, next) {
+  try {
+    const devis = await service.getDevis(req.clientId, parseInt(req.params.id));
+    const { pdf } = await generateDevisPdf(devis.id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${devis.numero_devis}.pdf"`);
     res.send(pdf);
   } catch (err) { next(err); }
 }
@@ -522,6 +587,17 @@ export async function getContrat(req, res, next) {
   try {
     const contrat = await service.getContrat(req.clientId, parseInt(req.params.id));
     sendSuccess(res, contrat);
+  } catch (err) { next(err); }
+}
+
+export async function getContratPdf(req, res, next) {
+  try {
+    const contrat = await service.getContrat(req.clientId, parseInt(req.params.id));
+    const { pdf } = await generateContratPdf(contrat.id);
+    const filename = `${contrat.numero_contrat || `contrat-${contrat.id}`}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(pdf);
   } catch (err) { next(err); }
 }
 

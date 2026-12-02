@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import * as ctrl from './superAdmin.controller.js';
+import * as accounts from './superAdminAccounts.controller.js';
+import * as email from './superAdminEmail.controller.js';
 import { authenticate } from '../../middleware/authenticate.js';
 import { authorize } from '../../middleware/authorize.js';
 import { validate } from '../../middleware/validate.js';
@@ -70,5 +72,59 @@ router.post(
 // (ex. { "sepa": true, "planning": false }), sa forme est vérifiée dans
 // superAdmin.service.js (objet JSON non-null, non-array).
 router.put('/tenants/:id/modules', ctrl.updateModules);
+
+// ── Comptes super-admin ──────────────────────────────────────────────────
+// Le profil, le mot de passe et la 2FA du super-admin connecté passent par
+// les routes /api/auth/* communes à tous les utilisateurs internes.
+
+router.get('/admins', accounts.list);
+
+router.post(
+  '/admins',
+  validate({
+    email:      { required: true, type: 'email', label: 'Email' },
+    password:   { required: true, minLength: 8, label: 'Mot de passe' },
+    first_name: { required: true, minLength: 2, maxLength: 100, label: 'Prénom' },
+    last_name:  { required: true, minLength: 2, maxLength: 100, label: 'Nom' },
+  }),
+  accounts.create,
+);
+
+router.put(
+  '/admins/:id',
+  validate({
+    email:      { type: 'email', label: 'Email' },
+    password:   { minLength: 8, label: 'Mot de passe' },
+    first_name: { minLength: 2, maxLength: 100, label: 'Prénom' },
+    last_name:  { minLength: 2, maxLength: 100, label: 'Nom' },
+    is_active:  { type: 'boolean', label: 'Actif' },
+  }),
+  accounts.update,
+);
+
+router.delete('/admins/:id', accounts.remove);
+router.post('/admins/:id/mfa/reset', accounts.resetMfa);
+
+// ── SMTP plateforme ──────────────────────────────────────────────────────
+
+router.get('/email', email.getConfig);
+router.put(
+  '/email',
+  validate({
+    smtp_host:       { maxLength: 255, label: 'Serveur SMTP' },
+    smtp_user:       { maxLength: 255, label: 'Identifiant' },
+    smtp_from_email: { type: 'email', label: 'Email expéditeur' },
+    reply_to_email:  { type: 'email', label: 'Email de réponse' },
+    smtp_secure:     { type: 'boolean', label: 'SSL/TLS' },
+  }),
+  email.updateConfig,
+);
+router.post('/email/verify', email.verify);
+router.post(
+  '/email/test',
+  validate({ destinataire: { type: 'email', label: 'Destinataire' } }),
+  email.sendTest,
+);
+router.post('/tenants/:id/users/:userId/reset-password-link', email.sendResetLink);
 
 export default router;

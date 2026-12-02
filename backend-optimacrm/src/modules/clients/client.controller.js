@@ -49,19 +49,32 @@ export async function createClient(req, res, next) {
 
 export async function updateClient(req, res, next) {
   try {
-    const client = await clientService.updateClient(parseInt(req.params.id), req.body);
+    // Même règle que la suppression : le rôle admin ne suffit pas, la
+    // permission doit être cochée explicitement sur l'utilisateur.
+    const allowNumeroChange = (req.user?.permissions || []).includes('clients_renumber');
+    const client = await clientService.updateClient(
+      parseInt(req.params.id),
+      req.body,
+      { allowNumeroChange },
+    );
     try {
       const changedFields = Object.keys(req.body).filter(k => req.body[k] !== undefined);
+      const ancienCode = client.numero_client_precedent;
       await activityLog.log({
         userId: req.user?.id,
         userNom: activityLog.getUserName(req.user),
         action: 'client_modifie',
         module: MODULES.CLIENTS,
-        description: `Modification du client ${client.raison_sociale}`,
+        description: ancienCode
+          ? `Modification du client ${client.raison_sociale} (code client ${ancienCode} → ${client.numero_client})`
+          : `Modification du client ${client.raison_sociale}`,
         entityType: 'client',
         entityId: client.id,
         entityLabel: client.raison_sociale,
-        details: { champs_modifies: changedFields },
+        details: {
+          champs_modifies: changedFields,
+          ...(ancienCode ? { numero_client: { avant: ancienCode, apres: client.numero_client } } : {}),
+        },
         ipAddress: activityLog.getClientIp(req),
       });
     } catch (logErr) { console.error('[ActivityLog]', logErr.message); }

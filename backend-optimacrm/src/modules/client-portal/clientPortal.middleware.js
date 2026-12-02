@@ -26,3 +26,14 @@ export function clientContext(req, _res, next) {
   req.clientId = clientId;
   next();
 }
+
+/**
+ * Bloque l'accès aux données tant que le client n'a pas remplacé le mot de
+ * passe temporaire reçu dans son invitation.
+ */
+export function requirePasswordChanged(req, _res, next) {
+  if (req.user?.must_change_password) {
+    return next(ApiError.forbidden('Choisissez votre mot de passe personnel pour accéder à votre espace'));
+  }
+  next();
+}

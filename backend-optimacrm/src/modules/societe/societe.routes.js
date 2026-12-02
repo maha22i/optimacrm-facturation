@@ -13,6 +13,7 @@ router.use(authenticate);
 router.use(tenantMiddleware);
 
 router.get('/', checkPermission('parametres_societe'), ctrl.getConfig);
+router.get('/entete', ctrl.getEntete);
 
 router.put(
   '/',

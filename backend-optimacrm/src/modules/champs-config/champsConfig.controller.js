@@ -140,15 +140,19 @@ export async function getValeurs(req, res, next) {
 export async function saveValeurs(req, res, next) {
   try {
     const { entite, entiteId } = req.params;
-    const valeurs = await service.saveValeurs(entite, parseInt(entiteId), req.body.valeurs);
+    const valeursRecues = req.body.valeurs || [];
+    const valeurs = await service.saveValeurs(entite, parseInt(entiteId), valeursRecues);
     const entiteMaj = entite.toUpperCase();
+    const champs = Array.isArray(valeursRecues)
+      ? valeursRecues.map(v => v.cle ?? v.config_id)
+      : Object.keys(valeursRecues);
     await activityLog.logRequest(req, {
       action: 'champs_personnalises_enregistres',
       module: MODULE_PAR_ENTITE[entiteMaj] || MODULES.PARAMETRES,
       description: `Enregistrement des champs personnalisés sur ${entiteMaj} #${entiteId}`,
       entityType: entiteMaj.toLowerCase(),
       entityId: entiteId,
-      details: { champs: (req.body.valeurs || []).map(v => v.cle ?? v.config_id) },
+      details: { champs },
     });
     sendSuccess(res, valeurs, 'Valeurs enregistrées');
   } catch (err) { next(err); }

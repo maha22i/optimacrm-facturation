@@ -43,6 +43,9 @@ router.post('/bulk-status', checkPermission('contrats_write'), ctrl.bulkUpdateSt
 router.get('/renouvellements', checkPermission('contrats_read'), ctrl.listRenouvellements);
 router.get('/renouvellements/alertes', checkPermission('contrats_read'), ctrl.getAlertesRenouvellement);
 
+// ── Aperçu des lignes générées par les machines (fiche non enregistrée) ───
+router.post('/lignes-machines/apercu', checkPermission('contrats_read'), ctrl.apercuLignesMachines);
+
 router.get('/', checkPermission('contrats_read'), ctrl.listContrats);
 router.get('/:id', checkPermission('contrats_read'), ctrl.getContrat);
 router.get('/:id/augmentations', checkPermission('contrats_read'), ctrl.getHistoriqueAugmentations);

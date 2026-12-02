@@ -26,6 +26,18 @@ export async function getConfig() {
   return result.rows[0];
 }
 
+const ENTETE_FIELDS = `
+  raison_sociale, adresse_ligne1, adresse_ligne2, code_postal, ville, pays,
+  telephone, email_contact, site_web, logo_url, couleur_principale,
+  siret, tva_intracommunautaire
+`;
+
+/** Coordonnées émetteur affichées sur les documents (sans données bancaires). */
+export async function getEntete() {
+  const result = await query(`SELECT ${ENTETE_FIELDS} FROM societe_config LIMIT 1`);
+  return result.rows[0] || null;
+}
+
 export async function updateConfig(data, userId) {
   const fields = [
     'raison_sociale', 'forme_juridique', 'siret', 'siren', 'tva_intracommunautaire',

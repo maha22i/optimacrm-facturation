@@ -7,6 +7,7 @@ import {
 import { getCategoriesForType } from '../../config/contratCategories.js';
 import { planifierAugmentation } from '../contrats/augmentationAnnuelle.service.js';
 import { recalculerRenouvellement } from '../contrats/renouvellement.service.js';
+import { genererLignesDepuisMachine, synchroniserLignesMachines } from '../contrats/lignesMachine.service.js';
 import fs from 'fs/promises';
 import path from 'path';
 
@@ -597,62 +598,6 @@ function parseFieldValue(field, rawVal, customFieldsFlat) {
 // GENERATE CONTRAT LIGNES — two modes: machine-based (Copieur) and rubrique-based
 // ═══════════════════════════════════════════════════════════════════════════════
 
-function generateContratLignesMachine(machine) {
-  const lignes = [];
-  let ordre = 0;
-
-  const nb = parseFloat(machine.cout_copie_nb) || 0;
-  const volNb = parseInt(machine.volume_forfait_nb) || 0;
-  if (nb > 0 || volNb > 0) {
-    lignes.push({
-      ordre: ordre++,
-      categorie_ligne: 'Forfait Copie N&B',
-      reference: 'FORF1',
-      designation: 'Forfait coût copie noir et blanc',
-      quantite: volNb || 0,
-      prix_unitaire_ht: nb,
-      taux_tva: 20,
-    });
-  }
-
-  const coul = parseFloat(machine.cout_copie_couleur) || 0;
-  const volCoul = parseInt(machine.volume_forfait_couleur) || 0;
-  if (coul > 0 || volCoul > 0) {
-    lignes.push({
-      ordre: ordre++,
-      categorie_ligne: 'Forfait Copie Couleur',
-      reference: 'FORF2',
-      designation: 'Forfait coût copie couleur',
-      quantite: volCoul || 0,
-      prix_unitaire_ht: coul,
-      taux_tva: 20,
-    });
-  }
-
-  const services = [
-    { field: 'service_connectic', cat: 'Service Connectic', ref: 'CNTC', label: 'Service Pass' },
-    { field: 'service_collecteur', cat: 'PLC', ref: 'AUT', label: 'Service Collecteur' },
-    { field: 'service_divers', cat: 'PLC', ref: 'AUT', label: 'Service Divers' },
-    { field: 'service_autre', cat: 'PLC', ref: 'AUT', label: 'Service Autre' },
-  ];
-  for (const svc of services) {
-    const v = parseFloat(machine[svc.field]) || 0;
-    if (v > 0) {
-      lignes.push({
-        ordre: ordre++,
-        categorie_ligne: svc.cat,
-        reference: svc.ref,
-        designation: svc.label,
-        quantite: 1,
-        prix_unitaire_ht: v,
-        taux_tva: 20,
-      });
-    }
-  }
-
-  return lignes;
-}
-
 /**
  * Génère les lignes de contrat depuis les champs rubrique_*_ht mappés.
  * Le prix vient TOUJOURS de la cellule. Cellule vide ou 0 → aucune ligne.
@@ -1010,7 +955,7 @@ export async function validateData({ file_id, mappings, options = {}, typeContra
         service_divers: parsed.service_divers || 0,
         service_autre: parsed.service_autre || 0,
       };
-      autoLignes = generateContratLignesMachine(machineParams);
+      autoLignes = genererLignesDepuisMachine(machineParams);
     }
 
     parsed._auto_lignes = autoLignes;
@@ -1292,6 +1237,11 @@ export async function executeImport({ file_id, mappings, options = {}, user_id, 
           currentOrdre = ordreRes.rows[0].max_ordre + 1;
         }
 
+        // Lignes dérivées de la machine de cette ligne de fichier : rattachées à
+        // elle une fois insérée, pour que la fiche contrat les resynchronise.
+        const lignesDeMachine = isCopieur(d.type_contrat) && !isRubrique && !isLPL;
+        const lignesARattacher = [];
+
         for (const ligne of autoLignes) {
           const estService = ligne.reference === 'CNTC' || ligne.reference === 'AUT';
           if (estService) {
@@ -1302,11 +1252,11 @@ export async function executeImport({ file_id, mappings, options = {}, user_id, 
             }
             servicesParContrat.add(cle);
           }
-          await client.query(
+          const { rows: [ligneCreee] } = await client.query(
             `INSERT INTO contrat_lignes (
               contrat_id, ordre, categorie_ligne, reference, designation,
               quantite, prix_unitaire_ht, taux_tva, actif, inclus_abonnement
-            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+            ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
             [
               contratId,
               currentOrdre++,
@@ -1320,13 +1270,14 @@ export async function executeImport({ file_id, mappings, options = {}, user_id, 
               ligne.inclus_abonnement !== false,
             ]
           );
+          if (lignesDeMachine) lignesARattacher.push(ligneCreee.id);
           lignesCreated++;
         }
 
         // --- Machine — uniquement pour Copieur ---
         if (isCopieur(d.type_contrat)) {
           const numSerie = d.numero_serie || `IMPORT-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-          await client.query(
+          const { rows: [machineCreee] } = await client.query(
             `INSERT INTO contrat_machines (
               contrat_id, numero_serie, modele, marque, designation,
               cout_copie_nb, cout_copie_couleur, cout_copie_t1, cout_copie_t2, cout_copie_t3,
@@ -1353,6 +1304,13 @@ export async function executeImport({ file_id, mappings, options = {}, user_id, 
             ]
           );
           machinesCreated++;
+
+          if (lignesARattacher.length > 0) {
+            await client.query(
+              'UPDATE contrat_lignes SET machine_id = $1, est_auto = true WHERE id = ANY($2)',
+              [machineCreee.id, lignesARattacher],
+            );
+          }
 
           if (numSerie && !numSerie.startsWith('IMPORT-')) {
             const existingParc = await client.query(
@@ -1398,7 +1356,25 @@ export async function executeImport({ file_id, mappings, options = {}, user_id, 
       }
     }
 
+    // Lignes des contrats copieur recalculées depuis leurs machines, une fois
+    // toutes les lignes du fichier passées (un lot s'étale sur plusieurs) :
+    // le montant du contrat est celui des machines, pas le montant Capasoft.
+    const importErrorsLignes = [];
+    for (const [numero, contratId] of createdContratsMap) {
+      await client.query('SAVEPOINT lignes_sp');
+      try {
+        await synchroniserLignesMachines(contratId, { db: client });
+        await client.query('RELEASE SAVEPOINT lignes_sp');
+      } catch (err) {
+        await client.query('ROLLBACK TO SAVEPOINT lignes_sp');
+        importErrorsLignes.push(`${numero} : ${err.message}`);
+      }
+    }
+
     const importWarnings = [];
+    if (importErrorsLignes.length > 0) {
+      importWarnings.push(`Lignes non recalculées depuis les machines pour ${importErrorsLignes.join(' ; ')}`);
+    }
     if (machinesExpected > 0 && machinesCreated === 0) {
       importWarnings.push(
         `${machinesExpected} contrat(s) de type Copieur importé(s) mais aucune machine créée dans contrat_machines : la facturation au compteur ne pourra pas fonctionner.`
@@ -1410,7 +1386,7 @@ export async function executeImport({ file_id, mappings, options = {}, user_id, 
     }
     if (validationResult.lots_multi_forfait > 0) {
       importWarnings.push(
-        `${validationResult.lots_multi_forfait} lot(s) comportent plusieurs machines à forfait : principale indéterminée, facturation à vérifier.`
+        `${validationResult.lots_multi_forfait} lot(s) comportent plusieurs machines à forfait : chacune sera facturée avec son forfait et son propre dépassement.`
       );
     }
     if (validationResult.lots_inter_contrats?.length > 0) {

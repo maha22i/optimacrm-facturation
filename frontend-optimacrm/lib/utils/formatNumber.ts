@@ -37,6 +37,21 @@ export function formatCout(
 }
 
 /**
+ * Total HT d'une ligne (PU × quantité, non arrondi) : affiche toutes les
+ * décimales significatives, entre 2 et 10. 0.006 → « 0,006 € », 299 → « 299,00 € ».
+ */
+export function formatMontantLigne(value: string | number | null | undefined): string {
+  const num = toNumber(value);
+  if (num === null) return '—';
+  const frac = Math.abs(num).toFixed(10).replace(/0+$/, '').split('.')[1] || '';
+  const decimals = Math.min(10, Math.max(2, frac.length));
+  return num.toLocaleString('fr-FR', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  }) + ' €';
+}
+
+/**
  * Format spécifique pour montants TTC/HT finaux (toujours 2 décimales)
  */
 export function formatMontant(

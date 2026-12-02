@@ -10,6 +10,13 @@ export async function getConfig(req, res, next) {
   } catch (err) { next(err); }
 }
 
+export async function getEntete(req, res, next) {
+  try {
+    const entete = await societeService.getEntete();
+    sendSuccess(res, entete);
+  } catch (err) { next(err); }
+}
+
 export async function updateConfig(req, res, next) {
   try {
     const config = await societeService.updateConfig(req.body, req.user.id);

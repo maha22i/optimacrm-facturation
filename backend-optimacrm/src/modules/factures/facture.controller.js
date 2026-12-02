@@ -4,7 +4,11 @@ import { sendSuccess, sendPaginated } from '../../utils/response.js';
 import * as activityLog from '../activity-logs/activityLog.service.js';
 import { MODULES } from '../../config/activityModules.js';
 import { sendFactureEmail, getRenderedTemplate } from '../email/email.service.js';
-import { generateFacturePdf } from './pdf.service.js';
+import { generateFacturePdf, buildFacturePdfHtml, getFacturePdfContext } from './pdf.service.js';
+import { renderPdf } from '../../utils/pdfBrowser.js';
+
+// Pages Chromium rendues en parallèle lors d'un téléchargement en lot.
+const PDF_LOT_CONCURRENCE = 4;
 
 // ---------------------------------------------------------------------------
 // CRUD
@@ -323,6 +327,7 @@ export async function envoyerFactureEmail(req, res, next) {
       destinataire,
       sujet,
       corps: corps || '',
+      userId: req.user.id,
     });
 
     await factureService.envoyerFacture(facture.id, req.user.id);
@@ -368,6 +373,30 @@ export async function validerLot(req, res, next) {
     } catch (logErr) { console.error('[ActivityLog]', logErr.message); }
 
     sendSuccess(res, result, `${result.valides} facture(s) validée(s)`);
+  } catch (err) { next(err); }
+}
+
+export async function annulerLot(req, res, next) {
+  try {
+    const { ids } = req.body;
+    if (!Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ success: false, message: 'Le champ ids est requis (tableau non vide)' });
+    }
+
+    const result = await factureService.annulerLot(ids, req.user.id);
+
+    try {
+      await activityLog.log({
+        userId: req.user.id, userNom: activityLog.getUserName(req.user),
+        action: 'factures_annulees_lot', module: MODULES.FACTURES,
+        description: `Annulation en lot : ${result.annulees} annulée(s), ${result.erreurs.length} erreur(s)`,
+        details: { nb_demandees: ids.length, nb_annulees: result.annulees, nb_ignorees: result.ignorees, nb_erreurs: result.erreurs.length },
+        statut: result.erreurs.length ? 'partiel' : 'succes',
+        ipAddress: activityLog.getClientIp(req),
+      });
+    } catch (logErr) { console.error('[ActivityLog]', logErr.message); }
+
+    sendSuccess(res, result, `${result.annulees} facture(s) annulée(s)`);
   } catch (err) { next(err); }
 }
 
@@ -446,20 +475,33 @@ export async function telechargerLot(req, res, next) {
     archive.on('error', (err) => { throw err; });
     archive.pipe(res);
 
+    // Les requêtes SQL passent par le client transactionnel unique de la
+    // requête : on construit le HTML séquentiellement et on ne parallélise
+    // que le rendu Chromium.
+    const context = await getFacturePdfContext();
+    const rendus = new Set();
     for (const id of ids) {
+      if (res.destroyed) break;
       try {
-        const { pdf, facture } = await generateFacturePdf(id);
+        const { html, facture } = await buildFacturePdfHtml(id, context);
         const clientName = (facture.client_raison_sociale || 'CLIENT')
           .replace(/[^a-zA-Z0-9À-ÿ\s-]/g, '')
           .replace(/\s+/g, '-')
           .toUpperCase();
         const pdfName = `${facture.numero_facture}_${clientName}.pdf`;
-        archive.append(pdf, { name: pdfName });
+        const rendu = renderPdf(html)
+          .then((pdf) => { archive.append(pdf, { name: pdfName }); })
+          .catch((err) => console.error(`[TelechargerLot] Erreur PDF facture #${id}:`, err.message))
+          .finally(() => rendus.delete(rendu));
+        rendus.add(rendu);
+        if (rendus.size >= PDF_LOT_CONCURRENCE) await Promise.race(rendus);
       } catch (err) {
         console.error(`[TelechargerLot] Erreur PDF facture #${id}:`, err.message);
       }
     }
+    await Promise.all(rendus);
 
+    if (res.destroyed) return;
     await archive.finalize();
 
     try {

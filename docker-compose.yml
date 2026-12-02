@@ -91,11 +91,18 @@ services:
       context: ./frontend-client
       dockerfile: Dockerfile
       args:
-        NEXT_PUBLIC_API_URL: https://clientgroupinnov.optimacrm.fr/api/client
+        # Relative : chaque portail (un sous-domaine par tenant) appelle l'API
+        # sur sa propre adresse, relayée par nginx.
+        NEXT_PUBLIC_API_URL: /api/client
     image: facturation-client:latest
     container_name: facturation-client
     restart: unless-stopped
     logging: *default-logging
+    environment:
+      # Tenant déduit de l'adresse du portail : <slug>.client.optimacrm.fr.
+      PORTAL_BASE_DOMAINS: client.optimacrm.fr
+      # Adresses historiques rattachées à un tenant (hote=slug, séparées par des virgules).
+      PORTAL_HOST_ALIASES: clientgroupinnov.optimacrm.fr=groupe-innov
     networks:
       - facturation-network
     ports:

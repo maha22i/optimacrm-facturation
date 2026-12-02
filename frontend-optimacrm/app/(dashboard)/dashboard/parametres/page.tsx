@@ -3,8 +3,12 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from '@/lib/auth-context';
 import { useSociete } from '@/lib/societe-context';
+import { useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
 import type { ApiResponse, User, SocieteConfig, FormeJuridique, EmailConfig } from '@/lib/types';
+import MfaSection from '@/components/settings/MfaSection';
+import { UserAvatar } from '@/components/UserAvatar';
+import PersonalEmailAccounts from '@/components/settings/PersonalEmailAccounts';
 
 function Toast({ message, type, onClose }: { message: string; type: 'success' | 'error'; onClose: () => void }) {
   useEffect(() => {
@@ -41,7 +45,8 @@ function FieldError({ error }: { error?: string }) {
   </p>;
 }
 
-type ActiveSection = 'profile' | 'password' | 'societe' | 'email';
+type ActiveSection = 'profile' | 'password' | 'mfa' | 'societe' | 'email';
+const SECTIONS: ActiveSection[] = ['profile', 'password', 'mfa', 'societe', 'email'];
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api';
 const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:3001';
@@ -978,13 +983,17 @@ function EmailSection({ toast, isAdmin }: SocieteSectionProps) {
         {/* Tab: Connexion SMTP */}
         {activeTab === 'connexion' && (
           <div className="divide-y divide-gray-100">
+            {/* Compte personnel Google / Microsoft — disponible pour tous les utilisateurs */}
+            <PersonalEmailAccounts toast={toast} />
+
             {/* Serveur SMTP */}
             <div className="p-6 space-y-5">
               <div className="flex items-center gap-2 mb-1">
                 <div className="h-7 w-7 rounded-lg bg-blue-50 flex items-center justify-center text-blue-600">
                   <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M5.25 14.25h13.5m-13.5 0a3 3 0 0 1-3-3m3 3a3 3 0 1 0 0 6h13.5a3 3 0 1 0 0-6m-16.5-3a3 3 0 0 1 3-3h13.5a3 3 0 0 1 3 3" /></svg>
                 </div>
-                <h3 className="text-sm font-bold text-gray-800">Serveur SMTP</h3>
+                <h3 className="text-sm font-bold text-gray-800">Serveur SMTP société</h3>
+                <span className="text-xs text-gray-400 ml-1">— utilisé si aucun compte perso n&apos;est activé</span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1210,7 +1219,17 @@ function EmailSection({ toast, isAdmin }: SocieteSectionProps) {
 
 export default function ParametresPage() {
   const { user, refreshUser } = useAuth();
-  const [activeSection, setActiveSection] = useState<ActiveSection>('profile');
+  const { config: societeConfig } = useSociete();
+  const avatarColor = societeConfig?.couleur_principale || '#4f46e5';
+  const searchParams = useSearchParams();
+  const requestedSection = searchParams.get('section') as ActiveSection | null;
+  const [activeSection, setActiveSection] = useState<ActiveSection>(
+    requestedSection && SECTIONS.includes(requestedSection) ? requestedSection : 'profile',
+  );
+
+  useEffect(() => {
+    if (requestedSection && SECTIONS.includes(requestedSection)) setActiveSection(requestedSection);
+  }, [requestedSection]);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
   // Profile form
@@ -1373,6 +1392,12 @@ export default function ParametresPage() {
       icon: <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" strokeWidth={1.7} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z" /></svg>,
     },
     {
+      id: 'mfa',
+      label: 'Double authentification',
+      description: user.mfa_enabled ? 'Activée' : 'Non activée — recommandé',
+      icon: <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" strokeWidth={1.7} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75 11.25 15 15 9.75m-3-7.036A11.959 11.959 0 0 1 3.598 6 11.99 11.99 0 0 0 3 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285Z" /></svg>,
+    },
+    {
       id: 'societe',
       label: 'Société',
       description: 'Informations et apparence de votre société',
@@ -1418,9 +1443,7 @@ export default function ParametresPage() {
             {/* User card */}
             <div className="p-5 border-b border-gray-100 bg-gradient-to-br from-gray-50 to-white">
               <div className="flex items-center gap-3">
-                <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white text-base font-bold shadow-lg shadow-blue-500/20">
-                  {user.first_name[0]}{user.last_name[0]}
-                </div>
+                <UserAvatar firstName={user.first_name} lastName={user.last_name} size="md" color={avatarColor} />
                 <div className="min-w-0">
                   <p className="text-sm font-bold text-gray-900 truncate">{user.first_name} {user.last_name}</p>
                   <p className="text-[11px] text-gray-400">{user.email}</p>
@@ -1491,13 +1514,10 @@ export default function ParametresPage() {
               <div className="p-6">
                 {/* Avatar preview */}
                 <div className="flex items-center gap-5 mb-8 pb-6 border-b border-gray-100">
-                  <div className="h-20 w-20 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white text-2xl font-bold shadow-xl shadow-blue-500/20">
-                    {profileForm.first_name?.[0] || '?'}{profileForm.last_name?.[0] || '?'}
-                  </div>
+                  <UserAvatar firstName={profileForm.first_name} lastName={profileForm.last_name} size="lg" color={avatarColor} />
                   <div>
                     <p className="text-lg font-bold text-gray-900">{profileForm.first_name || '—'} {profileForm.last_name || '—'}</p>
                     <p className="text-sm text-gray-400">{profileForm.email || '—'}</p>
-                    <p className="text-xs text-gray-300 mt-1">L&apos;avatar est généré à partir de vos initiales</p>
                   </div>
                 </div>
 
@@ -1578,6 +1598,10 @@ export default function ParametresPage() {
                 </div>
               </div>
             </div>
+          )}
+
+          {activeSection === 'mfa' && (
+            <MfaSection toast={setToast} onChange={refreshUser} />
           )}
 
           {/* Société section */}

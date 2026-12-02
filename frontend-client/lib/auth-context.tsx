@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from 'react';
-import { api, resetTenantSuspended } from './api';
+import { api, ApiError, resetTenantSuspended, SESSION_EXPIRED_EVENT, TENANT_SUSPENDED_MESSAGE } from './api';
 import type { ClientUser, ApiResponse } from './types';
 
 interface AuthState {
@@ -24,7 +24,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const res = await api.get<ApiResponse<ClientUser>>('/auth/profile');
       setState({ user: res.data, loading: false });
-    } catch {
+    } catch (err) {
+      // Cookie présent mais session refusée (expirée, ou compte non client) :
+      // on le purge pour ne pas le renvoyer à chaque navigation.
+      if (err instanceof ApiError && (err.status === 401 || (err.status === 403 && err.message !== TENANT_SUSPENDED_MESSAGE))) {
+        try { await api.post('/auth/logout', {}); } catch { /* ignore */ }
+      }
       setState({ user: null, loading: false });
     }
   }, []);
@@ -50,6 +55,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     resetTenantSuspended();
     setState({ user: null, loading: false });
   }, []);
+
+  // Session fermée par le serveur en cours de navigation (inactivité, durée
+  // maximale) : retour à la page de connexion au lieu d'erreurs silencieuses.
+  useEffect(() => {
+    function handleSessionExpired() { logout(); }
+    window.addEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
+  }, [logout]);
 
   return (
     <AuthContext.Provider value={{ ...state, login, logout, refreshProfile }}>

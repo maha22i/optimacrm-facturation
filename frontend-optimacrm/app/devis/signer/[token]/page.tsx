@@ -4,6 +4,7 @@ import { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams } from 'next/navigation';
 import { api, ApiError } from '@/lib/api';
 import type { ApiResponse } from '@/lib/types';
+import { formatMontantLigne } from '@/lib/utils/formatNumber';
 
 // ─── Types (réponse publique du backend) ─────────────────────────────────────
 
@@ -80,6 +81,20 @@ function formatDateHeure(d: string | null | undefined) {
 
 function formatCurrency(n: number) {
   return new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n) + ' €';
+}
+
+function formatPrixUnitaire(n: number) {
+  if (!Number.isFinite(n)) return '—';
+  if (n === 0) return '0,00 €';
+  let decimals = 2;
+  if (Math.abs(n) < 1) {
+    const frac = n.toFixed(10).replace(/0+$/, '').split('.')[1] || '';
+    decimals = Math.min(10, Math.max(2, frac.length));
+  }
+  return new Intl.NumberFormat('fr-FR', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  }).format(n) + ' €';
 }
 
 // ─── Canvas de signature manuscrite (natif, souris + tactile) ────────────────
@@ -451,8 +466,8 @@ export default function SignerDevisPage() {
                         {l.description_detaillee && <p className="text-xs text-gray-400 mt-0.5 whitespace-pre-wrap">{l.description_detaillee}</p>}
                       </td>
                       <td className="py-2.5 px-2 text-right text-sm text-gray-700">{l.quantite}{l.unite ? <span className="text-xs text-gray-400 ml-0.5">{l.unite}</span> : ''}</td>
-                      <td className="py-2.5 px-2 text-right text-sm text-gray-700">{formatCurrency(l.prix_unitaire_ht)}</td>
-                      <td className="py-2.5 px-2 text-right text-sm font-semibold text-gray-900">{formatCurrency(l.montant_ht)}</td>
+                      <td className="py-2.5 px-2 text-right text-sm text-gray-700">{formatPrixUnitaire(l.prix_unitaire_ht)}</td>
+                      <td className="py-2.5 px-2 text-right text-sm font-semibold text-gray-900">{formatMontantLigne(l.montant_ht)}</td>
                     </tr>
                   );
                 })}

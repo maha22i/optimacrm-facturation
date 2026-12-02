@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { MenuAction } from '@/components/MenuAction';
 import type { Facture, FactureStats, ContratAFacturer, PaginatedResponse, ApiResponse, StatutFacture, TypeOrigineFacture, GenerationLotResult, GenerationLotErreur, ImportReleve, EmailTemplate } from '@/lib/types';
 
 const STATUT_CONFIG: Record<string, { label: string; bg: string; text: string; dot: string }> = {
@@ -350,6 +351,7 @@ export default function FacturesListPage() {
   // depuis les contrats actifs, appelle /factures/contrats-a-facturer
   // (gated par requireModule('contrats')). Sans ce module, plus de sens.
   const contratsModuleActive = user?.modules_actifs?.contrats !== false;
+  const [actionsOpen, setActionsOpen] = useState(false);
   const [factures, setFactures] = useState<Facture[]>([]);
   const [pagination, setPagination] = useState({ page: 1, limit: 10, total: 0, totalPages: 0 });
   const [stats, setStats] = useState<FactureStats | null>(null);
@@ -686,6 +688,15 @@ export default function FacturesListPage() {
     return () => clearTimeout(timer);
   }, [toast]);
 
+  useEffect(() => {
+    if (!actionsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActionsOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [actionsOpen]);
+
   const pageNumbers = () => {
     const pages: (number | string)[] = [];
     const { page, totalPages } = pagination;
@@ -715,30 +726,56 @@ export default function FacturesListPage() {
           </h1>
           <p className="mt-1 text-sm text-gray-500 ml-[52px]">Gestion de vos factures</p>
         </div>
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => router.push('/dashboard/factures/facturation-telephonie')}
-            className="inline-flex items-center gap-2 rounded-xl border-2 border-amber-300 bg-amber-50 px-4 py-2.5 text-sm font-semibold text-amber-700 hover:bg-amber-100 transition cursor-pointer"
-          >
-            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M2.25 6.75c0 8.284 6.716 15 15 15h2.25a2.25 2.25 0 0 0 2.25-2.25v-1.372c0-.516-.351-.966-.852-1.091l-4.423-1.106c-.44-.11-.902.055-1.173.417l-.97 1.293c-.282.376-.769.542-1.21.38a12.035 12.035 0 0 1-7.143-7.143c-.162-.441.004-.928.38-1.21l1.293-.97c.363-.271.527-.734.417-1.173L6.963 3.102a1.125 1.125 0 0 0-1.091-.852H4.5A2.25 2.25 0 0 0 2.25 4.5v2.25Z" /></svg>
-            Facturation téléphonie
-          </button>
-          {contratsModuleActive && (
+        <div className="relative">
+          <div className="inline-flex items-stretch rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 shadow-lg shadow-blue-500/25">
             <button
-              onClick={openLotModal}
-              className="inline-flex items-center gap-2 rounded-xl border-2 border-orange-300 bg-orange-50 px-4 py-2.5 text-sm font-semibold text-orange-700 hover:bg-orange-100 transition cursor-pointer"
+              type="button"
+              onClick={() => router.push('/dashboard/factures/nouveau')}
+              className="inline-flex items-center gap-2 rounded-l-xl px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10 transition cursor-pointer"
             >
-              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M3.75 3v11.25A2.25 2.25 0 0 0 6 16.5h2.25M3.75 3h-1.5m1.5 0h16.5m0 0h1.5m-1.5 0v11.25A2.25 2.25 0 0 1 18 16.5h-2.25m-7.5 0h7.5m-7.5 0-1 3m8.5-3 1 3m0 0 .5 1.5m-.5-1.5h-9.5m0 0-.5 1.5" /></svg>
-              Générer par période
+              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+              </svg>
+              Nouvelle facture
             </button>
+            <button
+              type="button"
+              aria-label="Autres actions"
+              aria-haspopup="menu"
+              aria-expanded={actionsOpen}
+              onClick={() => setActionsOpen((open) => !open)}
+              className="inline-flex items-center rounded-r-xl border-l border-white/20 px-2.5 text-white hover:bg-white/10 transition cursor-pointer"
+            >
+              <svg className={`h-4 w-4 transition-transform ${actionsOpen ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" strokeWidth={2.25} stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" />
+              </svg>
+            </button>
+          </div>
+
+          {actionsOpen && (
+            <>
+              <div className="fixed inset-0 z-20" onClick={() => setActionsOpen(false)} />
+              <div role="menu" className="absolute right-0 z-30 mt-2 w-72 origin-top-right rounded-2xl border border-gray-100 bg-white p-1.5 shadow-xl shadow-gray-900/10">
+                <p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-gray-400">Actions</p>
+                <MenuAction
+                  tone="bg-amber-50 text-amber-600"
+                  title="Facturation téléphonie"
+                  hint="Générer les factures téléphonie"
+                  icon={<path strokeLinecap="round" strokeLinejoin="round" d="M2.25 6.75c0 8.284 6.716 15 15 15h2.25a2.25 2.25 0 0 0 2.25-2.25v-1.372c0-.516-.351-.966-.852-1.091l-4.423-1.106c-.44-.11-.902.055-1.173.417l-.97 1.293c-.282.376-.769.542-1.21.38a12.035 12.035 0 0 1-7.143-7.143c-.162-.441.004-.928.38-1.21l1.293-.97c.363-.271.527-.734.417-1.173L6.963 3.102a1.125 1.125 0 0 0-1.091-.852H4.5A2.25 2.25 0 0 0 2.25 4.5v2.25Z" />}
+                  onClick={() => { setActionsOpen(false); router.push('/dashboard/factures/facturation-telephonie'); }}
+                />
+                {contratsModuleActive && (
+                  <MenuAction
+                    tone="bg-orange-50 text-orange-600"
+                    title="Générer par période"
+                    hint="Factures copieur en lot"
+                    icon={<path strokeLinecap="round" strokeLinejoin="round" d="M3.75 3v11.25A2.25 2.25 0 0 0 6 16.5h2.25M3.75 3h-1.5m1.5 0h16.5m0 0h1.5m-1.5 0v11.25A2.25 2.25 0 0 1 18 16.5h-2.25m-7.5 0h7.5m-7.5 0-1 3m8.5-3 1 3m0 0 .5 1.5m-.5-1.5h-9.5m0 0-.5 1.5" />}
+                    onClick={() => { setActionsOpen(false); openLotModal(); }}
+                  />
+                )}
+              </div>
+            </>
           )}
-          <button
-            onClick={() => router.push('/dashboard/factures/nouveau')}
-            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-blue-500/25 hover:shadow-blue-500/40 hover:from-blue-700 hover:to-indigo-700 transition-all cursor-pointer"
-          >
-            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>
-            Nouvelle facture
-          </button>
         </div>
       </div>
 

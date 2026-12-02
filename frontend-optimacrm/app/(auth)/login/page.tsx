@@ -1,10 +1,10 @@
 'use client';
 
 import { useState, useEffect, type FormEvent } from 'react';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
-import { TENANT_SUSPENDED_MESSAGE } from '@/lib/api';
+import { consumeLogoutReason } from '@/lib/session-channel';
+import { ApiError, TENANT_SUSPENDED_MESSAGE } from '@/lib/api';
 import type { UserRole } from '@/lib/types';
 
 function getLoginRedirect(role: UserRole): string {
@@ -14,13 +14,25 @@ function getLoginRedirect(role: UserRole): string {
 }
 
 export default function LoginPage() {
-  const { login, user: authUser } = useAuth();
+  const { login, verifyMfa, user: authUser } = useAuth();
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [mfaToken, setMfaToken] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
+  const [useRecoveryCode, setUseRecoveryCode] = useState(false);
+
+  useEffect(() => {
+    const reason = consumeLogoutReason();
+    if (!reason) return;
+    setNotice(reason === 'idle'
+      ? 'Vous avez été déconnecté après une période d\'inactivité.'
+      : 'Votre session a expiré. Veuillez vous reconnecter.');
+  }, []);
 
   useEffect(() => {
     if (authUser) {
@@ -34,7 +46,12 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
-      await login(email, password);
+      const result = await login(email, password);
+      if (result.mfaRequired) {
+        setMfaToken(result.mfaToken);
+        setPassword('');
+        setLoading(false);
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Une erreur est survenue';
       // Le backend renvoie ce message exact (auth.service.js#login) quand le
@@ -50,6 +67,105 @@ export default function LoginPage() {
     }
   }
 
+  async function handleMfaSubmit(e: FormEvent) {
+    e.preventDefault();
+    if (!mfaToken) return;
+    setError('');
+    setLoading(true);
+    try {
+      await verifyMfa(mfaToken, mfaCode);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Une erreur est survenue';
+      if (err instanceof ApiError && err.status === 401) {
+        // Jeton intermédiaire expiré (5 min) : retour à l'étape mot de passe.
+        backToPassword();
+      }
+      setError(message);
+      setMfaCode('');
+      setLoading(false);
+    }
+  }
+
+  function backToPassword() {
+    setMfaToken(null);
+    setMfaCode('');
+    setUseRecoveryCode(false);
+  }
+
+  if (mfaToken) {
+    return (
+      <div className="auth-fade-in">
+        <div className="mb-8">
+          <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+            <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" strokeWidth={1.7} stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 1.5H8.25A2.25 2.25 0 0 0 6 3.75v16.5a2.25 2.25 0 0 0 2.25 2.25h7.5A2.25 2.25 0 0 0 18 20.25V3.75a2.25 2.25 0 0 0-2.25-2.25H13.5m-3 0V3h3V1.5m-3 0h3m-3 18.75h3" />
+            </svg>
+          </div>
+          <h2 className="text-[28px] font-bold text-gray-900 tracking-tight">Vérification en deux étapes</h2>
+          <p className="mt-2 text-[15px] text-gray-500">
+            {useRecoveryCode
+              ? 'Saisissez l\'un de vos codes de secours. Chaque code ne peut servir qu\'une seule fois.'
+              : 'Ouvrez Google Authenticator ou Microsoft Authenticator et saisissez le code à 6 chiffres affiché pour OptimaCRM.'}
+          </p>
+        </div>
+
+        {error && (
+          <div className="error-animate mb-6 rounded-xl bg-red-50 border border-red-100 p-4">
+            <p className="text-sm text-red-700 leading-relaxed">{error}</p>
+          </div>
+        )}
+
+        <form onSubmit={handleMfaSubmit} className="space-y-5">
+          <div>
+            <label htmlFor="mfa-code" className="block text-sm font-medium text-gray-700 mb-1.5">
+              {useRecoveryCode ? 'Code de secours' : 'Code de vérification'}
+            </label>
+            <input
+              id="mfa-code"
+              key={useRecoveryCode ? 'recovery' : 'totp'}
+              autoFocus
+              required
+              autoComplete="one-time-code"
+              inputMode={useRecoveryCode ? 'text' : 'numeric'}
+              maxLength={useRecoveryCode ? 11 : 6}
+              value={mfaCode}
+              onChange={(e) => setMfaCode(
+                useRecoveryCode ? e.target.value.toUpperCase() : e.target.value.replace(/\D/g, ''),
+              )}
+              className="auth-input w-full rounded-xl border border-gray-200 bg-gray-50/50 px-4 py-3 text-center text-xl font-mono tracking-[0.4em] text-gray-900 placeholder-gray-300 focus:border-blue-500 focus:bg-white outline-none"
+              placeholder={useRecoveryCode ? 'XXXXX-XXXXX' : '000000'}
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={loading || (!useRecoveryCode && mfaCode.length !== 6)}
+            className="auth-btn w-full rounded-xl bg-gradient-to-r from-blue-600 to-blue-700 px-4 py-3 text-[15px] text-white font-semibold disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:transform-none cursor-pointer"
+          >
+            <span className="relative z-10">{loading ? 'Vérification...' : 'Vérifier'}</span>
+          </button>
+        </form>
+
+        <div className="mt-6 flex items-center justify-between text-sm">
+          <button
+            type="button"
+            onClick={backToPassword}
+            className="text-gray-500 hover:text-gray-700 transition-colors cursor-pointer"
+          >
+            ← Retour
+          </button>
+          <button
+            type="button"
+            onClick={() => { setUseRecoveryCode(!useRecoveryCode); setMfaCode(''); setError(''); }}
+            className="font-medium text-blue-600 hover:text-blue-700 transition-colors cursor-pointer"
+          >
+            {useRecoveryCode ? 'Utiliser l\'application' : 'Utiliser un code de secours'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="auth-fade-in">
       <div className="mb-8">
@@ -60,6 +176,12 @@ export default function LoginPage() {
           Connectez-vous pour accéder à votre espace
         </p>
       </div>
+
+      {notice && !error && (
+        <div className="mb-6 rounded-xl bg-amber-50 border border-amber-100 p-4">
+          <p className="text-sm text-amber-800 leading-relaxed">{notice}</p>
+        </div>
+      )}
 
       {error && (
         <div className="error-animate mb-6 rounded-xl bg-red-50 border border-red-100 p-4 flex items-start gap-3">
@@ -155,20 +277,6 @@ export default function LoginPage() {
           </span>
         </button>
       </form>
-
-      {/* Divider */}
-      <div className="mt-8 mb-6 flex items-center gap-4">
-        <div className="flex-1 h-px bg-gray-200" />
-        <span className="text-xs text-gray-400 font-medium uppercase tracking-wider">ou</span>
-        <div className="flex-1 h-px bg-gray-200" />
-      </div>
-
-      <p className="text-center text-sm text-gray-500">
-        Pas encore de compte ?{' '}
-        <Link href="/register" className="font-semibold text-blue-600 hover:text-blue-700 transition-colors">
-          Créer un compte gratuitement
-        </Link>
-      </p>
     </div>
   );
 }

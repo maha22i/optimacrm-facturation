@@ -58,7 +58,7 @@ function ResetPasswordContent() {
         <p className="mt-2 text-sm text-gray-500">Votre mot de passe a été réinitialisé avec succès.</p>
         <Link
           href="/login"
-          className="mt-7 inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-fuchsia-600 px-8 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-500/25 transition-all hover:shadow-xl hover:shadow-indigo-500/30 hover:brightness-110"
+          className="mt-7 inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-(--auth-primary) to-(--auth-accent) px-8 py-2.5 text-sm font-semibold text-white shadow-lg shadow-(color:--auth-focus)/25 transition-all hover:shadow-xl hover:shadow-(color:--auth-focus)/30 hover:brightness-110"
         >
           Se connecter
         </Link>
@@ -103,7 +103,7 @@ function ResetPasswordContent() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Minimum 8 caractères"
-                className="w-full rounded-xl border border-gray-200 bg-gray-50/60 py-2.5 pl-10 pr-10 text-sm text-gray-900 outline-none transition-all placeholder:text-gray-400 focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-500/10"
+                className="w-full rounded-xl border border-gray-200 bg-gray-50/60 py-2.5 pl-10 pr-10 text-sm text-gray-900 outline-none transition-all placeholder:text-gray-400 focus:border-(color:--auth-focus) focus:bg-white focus:ring-4 focus:ring-(color:--auth-focus)/10"
               />
               <button
                 type="button"
@@ -145,7 +145,7 @@ function ResetPasswordContent() {
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Retapez le mot de passe"
-                className="w-full rounded-xl border border-gray-200 bg-gray-50/60 py-2.5 pl-10 pr-3.5 text-sm text-gray-900 outline-none transition-all placeholder:text-gray-400 focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-500/10"
+                className="w-full rounded-xl border border-gray-200 bg-gray-50/60 py-2.5 pl-10 pr-3.5 text-sm text-gray-900 outline-none transition-all placeholder:text-gray-400 focus:border-(color:--auth-focus) focus:bg-white focus:ring-4 focus:ring-(color:--auth-focus)/10"
               />
             </div>
           </div>
@@ -153,7 +153,7 @@ function ResetPasswordContent() {
           <button
             type="submit"
             disabled={loading || !password || !confirmPassword}
-            className="group relative w-full overflow-hidden rounded-xl bg-gradient-to-r from-indigo-600 to-fuchsia-600 py-2.5 text-sm font-semibold text-white shadow-lg shadow-indigo-500/25 transition-all hover:shadow-xl hover:shadow-indigo-500/30 hover:brightness-110 focus:outline-none focus:ring-4 focus:ring-indigo-500/30 disabled:cursor-not-allowed disabled:opacity-60"
+            className="group relative w-full overflow-hidden rounded-xl bg-gradient-to-r from-(--auth-primary) to-(--auth-accent) py-2.5 text-sm font-semibold text-white shadow-lg shadow-(color:--auth-focus)/25 transition-all hover:shadow-xl hover:shadow-(color:--auth-focus)/30 hover:brightness-110 focus:outline-none focus:ring-4 focus:ring-(color:--auth-focus)/30 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <span className="relative z-10 flex items-center justify-center gap-2">
               {loading ? (
@@ -186,7 +186,7 @@ export default function ResetPasswordPage() {
     <Suspense
       fallback={
         <div className="flex items-center justify-center py-10">
-          <div className="h-8 w-8 animate-spin rounded-full border-[3px] border-indigo-100 border-t-indigo-600" />
+          <div className="h-8 w-8 animate-spin rounded-full border-[3px] border-(color:--auth-soft) border-t-(color:--auth-primary)" />
         </div>
       }
     >

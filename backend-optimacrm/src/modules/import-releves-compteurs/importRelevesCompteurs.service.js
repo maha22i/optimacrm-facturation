@@ -410,7 +410,10 @@ export async function analyzeReleves(fileId, mapping, periode = {}) {
       const cleLot = matchedContrat.identifiant_lot
         ? `${matchedContrat.contrat_id}::${String(matchedContrat.identifiant_lot).toUpperCase()}`
         : null;
-      if (cleLot && !matchedContrat.est_principale && lotsAvecPrincipale.has(cleLot)) {
+      // Une machine qui a son propre forfait calcule son propre dépassement,
+      // même dans un lot : sa consommation n'est pas reportée sur la principale.
+      const aSonForfait = forfaitNb > 0 || forfaitCouleur > 0;
+      if (cleLot && !aSonForfait && !matchedContrat.est_principale && lotsAvecPrincipale.has(cleLot)) {
         lotAttachee = matchedContrat.identifiant_lot;
       }
     } else if (machine.numero_contrat) {

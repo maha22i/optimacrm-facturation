@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { api } from '@/lib/api';
 import type { ApiResponse } from '@/lib/types';
+import { formatMontantLigne } from '@/lib/utils/formatNumber';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -661,7 +662,7 @@ export default function FacturationAbonnementPage() {
                               <td className="px-4 py-2 text-gray-700">{l.designation}</td>
                               <td className="px-4 py-2 text-center text-gray-500 w-16">{l.quantite}</td>
                               <td className="px-4 py-2 text-right text-gray-500 w-24">{fmt(l.prix_unitaire_ht)} €</td>
-                              <td className="px-4 py-2 text-right font-semibold text-gray-900 w-24">{fmt(l.total_ht)} €</td>
+                              <td className="px-4 py-2 text-right font-semibold text-gray-900 w-24">{formatMontantLigne(l.total_ht)}</td>
                             </tr>
                           ))}
                         </tbody>

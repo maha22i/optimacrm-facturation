@@ -87,7 +87,8 @@ export default function TenantsListPage() {
               <tr>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Tenant</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Statut</th>
-                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Utilisateurs</th>
+                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Équipe</th>
+                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Espace client</th>
                 <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Clients</th>
                 <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Factures</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Créé le</th>
@@ -111,6 +112,7 @@ export default function TenantsListPage() {
                     </span>
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap text-right text-sm text-gray-700">{t.stats.users}</td>
+                  <td className="px-6 py-4 whitespace-nowrap text-right text-sm text-gray-700">{t.stats.comptes_portail}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-right text-sm text-gray-700">{t.stats.clients}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-right text-sm text-gray-700">{t.stats.factures}</td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">

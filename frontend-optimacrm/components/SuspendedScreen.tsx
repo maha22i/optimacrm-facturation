@@ -15,7 +15,7 @@ export default function SuspendedScreen() {
 
   async function handleLogout() {
     setLoggingOut(true);
-    // logout() nettoie l'état local (user, tenantSuspended, localStorage)
+    // logout() nettoie l'état local (user, tenantSuspended, brouillons)
     // même si l'appel serveur /auth/logout échoue — cf. auth-context.tsx.
     await logout();
     router.push('/login');

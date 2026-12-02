@@ -99,6 +99,7 @@ export default function UsersPage() {
   const [editError, setEditError] = useState('');
   const [showEditPassword, setShowEditPassword] = useState(false);
   const [resetSending, setResetSending] = useState(false);
+  const [mfaResetting, setMfaResetting] = useState(false);
   const [resetSuccess, setResetSuccess] = useState('');
 
   const [permTarget, setPermTarget] = useState<User | null>(null);
@@ -236,6 +237,23 @@ export default function UsersPage() {
       setEditError(errorMessage(err, 'Erreur lors de l\'envoi'));
     } finally {
       setResetSending(false);
+    }
+  }
+
+  async function handleResetMfa() {
+    if (!editTarget) return;
+    if (!confirm(`Désactiver la double authentification de ${editTarget.first_name} ${editTarget.last_name} ? Il pourra se connecter avec son seul mot de passe et devra la réactiver.`)) return;
+    setMfaResetting(true);
+    setEditError('');
+    try {
+      await api.post(`/auth/users/${editTarget.id}/mfa/reset`, {});
+      setUsers((prev) => prev.map((u) => (u.id === editTarget.id ? { ...u, mfa_enabled: false } : u)));
+      setEditTarget({ ...editTarget, mfa_enabled: false });
+      setResetSuccess('Double authentification réinitialisée');
+    } catch (err: unknown) {
+      setEditError(errorMessage(err, 'Erreur lors de la réinitialisation'));
+    } finally {
+      setMfaResetting(false);
     }
   }
 
@@ -546,6 +564,20 @@ export default function UsersPage() {
                 <p className="mt-1.5 text-xs text-gray-400 text-center">Un email avec un lien sécurisé (valable 24h) sera envoyé à {editTarget.email}</p>
               </div>
 
+              {isAdmin && editTarget.mfa_enabled && (
+                <div className="pt-2 border-t border-gray-100">
+                  <button
+                    type="button"
+                    onClick={handleResetMfa}
+                    disabled={mfaResetting}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-red-200 bg-white px-4 py-2.5 text-sm font-medium text-red-600 hover:bg-red-50 transition-colors disabled:opacity-50 cursor-pointer"
+                  >
+                    {mfaResetting ? 'Réinitialisation...' : 'Réinitialiser la double authentification'}
+                  </button>
+                  <p className="mt-1.5 text-xs text-gray-400 text-center">À utiliser si l&apos;utilisateur a perdu son téléphone et ses codes de secours.</p>
+                </div>
+              )}
+
               <div className="flex justify-end gap-3 pt-2">
                 <button type="button" onClick={() => setEditTarget(null)} className="rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors cursor-pointer">Annuler</button>
                 <button type="submit" disabled={editSaving} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 transition-colors cursor-pointer">
@@ -809,6 +841,7 @@ export default function UsersPage() {
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Utilisateur</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Rôle</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Statut</th>
+                <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">2FA</th>
                 <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Inscrit le</th>
                 <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Actions</th>
               </tr>
@@ -841,6 +874,13 @@ export default function UsersPage() {
                     <span className={`inline-flex items-center gap-1.5 text-xs font-medium ${u.is_active ? 'text-green-700' : 'text-red-600'}`}>
                       <span className={`h-2 w-2 rounded-full ${u.is_active ? 'bg-green-500' : 'bg-red-400'}`} />
                       {u.is_active ? 'Actif' : 'Inactif'}
+                    </span>
+                  </td>
+                  <td className="px-6 py-4 whitespace-nowrap">
+                    <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                      u.mfa_enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-gray-100 text-gray-500'
+                    }`}>
+                      {u.mfa_enabled ? 'Activée' : 'Non activée'}
                     </span>
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">

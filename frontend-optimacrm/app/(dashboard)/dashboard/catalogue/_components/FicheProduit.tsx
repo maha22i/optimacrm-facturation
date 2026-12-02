@@ -563,7 +563,7 @@ export default function FicheProduit({ produitId }: Props) {
                       <span className="text-xs font-bold text-emerald-700">Valeur de vente</span>
                     </div>
                     <div className="p-4 grid grid-cols-2 gap-4">
-                      {renderField('Prix de vente HT (€)', <input type="number" step="0.01" value={form.prix_unitaire_ht} onChange={e => updateForm('prix_unitaire_ht', e.target.value)} placeholder="0,00" className={ic} />)}
+                      {renderField('Prix de vente HT (€)', <input type="number" step="any" value={form.prix_unitaire_ht} onChange={e => updateForm('prix_unitaire_ht', e.target.value)} placeholder="0,00" className={ic} />)}
                       {renderField('Marge (%)', <input type="number" step="0.01" value={form.marge_pourcentage} onChange={e => handleMargeChange(e.target.value)} placeholder="%" className={ic} />)}
                       {renderField('Prix public (€)', <input type="number" step="0.01" value={form.prix_public} onChange={e => handlePrixPublicChange(e.target.value)} placeholder="Auto si marge" className={ic} />)}
                       {renderField('TVA', <select value={form.taux_tva} onChange={e => updateForm('taux_tva', Number(e.target.value))} className={icSelect}>{TAUX_TVA.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}</select>)}

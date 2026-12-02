@@ -39,10 +39,10 @@ export function calculerMontantsLigne(ligne) {
     remise = parseFloat(ligne.remise_ligne_valeur) || 0;
   }
 
-  const montant_ht = Math.round((brut - remise) * 100) / 100;
+  const montant_ht = brut - remise;
   const tva = parseFloat(ligne.taux_tva) || 0;
-  const montant_tva = Math.round(montant_ht * (tva / 100) * 100) / 100;
-  const montant_ttc = Math.round((montant_ht + montant_tva) * 100) / 100;
+  const montant_tva = montant_ht * (tva / 100);
+  const montant_ttc = montant_ht + montant_tva;
 
   return { montant_ht, montant_tva, montant_ttc };
 }

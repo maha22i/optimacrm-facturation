@@ -165,6 +165,26 @@ async function loadMigrations() {
   migrations.push(m83);
   const m84 = await import('./migrations/084_reclasse_connexions_authentification.js');
   migrations.push(m84);
+  const m85 = await import('./migrations/085_add_visible_portail.js');
+  migrations.push(m85);
+  const m86 = await import('./migrations/086_add_mfa_to_users.js');
+  migrations.push(m86);
+  const m87 = await import('./migrations/087_add_temp_password_to_users.js');
+  migrations.push(m87);
+  const m88 = await import('./migrations/088_unique_client_portal_account.js');
+  migrations.push(m88);
+  const m89 = await import('./migrations/089_user_email_accounts.js');
+  migrations.push(m89);
+  const m90 = await import('./migrations/090_unique_user_email_ci.js');
+  migrations.push(m90);
+  const m91 = await import('./migrations/091_devis_lignes_montants_precision.js');
+  migrations.push(m91);
+  const m92 = await import('./migrations/092_contrat_lignes_machine_auto.js');
+  migrations.push(m92);
+  const m93 = await import('./migrations/093_contrat_machines_services.js');
+  migrations.push(m93);
+  const m94 = await import('./migrations/094_platform_email_config.js');
+  migrations.push(m94);
 }
 
 async function ensureMigrationsTable(client) {

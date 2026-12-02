@@ -562,6 +562,12 @@ export async function deleteLigne(req, res, next) {
 // MACHINES
 // ---------------------------------------------------------------------------
 
+export async function apercuLignesMachines(req, res, next) {
+  try {
+    sendSuccess(res, contratService.apercuLignesMachines(req.body));
+  } catch (err) { next(err); }
+}
+
 export async function addMachine(req, res, next) {
   try {
     const contratId = parseInt(req.params.id);

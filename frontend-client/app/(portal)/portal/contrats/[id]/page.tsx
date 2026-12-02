@@ -6,18 +6,29 @@ import Link from 'next/link';
 import { api } from '@/lib/api';
 import type { ApiResponse, ContratDetail } from '@/lib/types';
 import { formatDate, formatMontant } from '@/lib/utils';
-import { Card, BackLink, StatusBadge, BRAND_LINK } from '@/components/ui';
+import { Card, BackLink, StatusBadge, DownloadIcon, BRAND_LINK, BRAND_GRADIENT, BRAND_SHADOW } from '@/components/ui';
 
 export default function ContratDetailPage() {
   const { id } = useParams<{ id: string }>();
   const [contrat, setContrat] = useState<ContratDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [downloading, setDownloading] = useState(false);
+
   useEffect(() => {
     api.get<ApiResponse<ContratDetail>>(`/contrats/${id}`)
       .then(res => setContrat(res.data))
       .catch(() => {})
       .finally(() => setLoading(false));
   }, [id]);
+
+  async function handleDownload() {
+    if (!contrat) return;
+    setDownloading(true);
+    try {
+      await api.downloadPdf(`/contrats/${id}/pdf`, `${contrat.numero_contrat}.pdf`);
+    } catch { /* ignore */ }
+    setDownloading(false);
+  }
 
   if (loading) {
     return (
@@ -123,6 +134,19 @@ export default function ContratDetailPage() {
               {contrat.date_prochaine_facture && <Row label="Prochaine facture" value={formatDate(contrat.date_prochaine_facture)} />}
             </div>
           </Card>
+
+          <button
+            onClick={handleDownload}
+            disabled={downloading}
+            className={`w-full flex items-center justify-center gap-2 px-4 py-2.5 text-white rounded-xl text-sm font-semibold hover:brightness-110 transition-all disabled:opacity-60 ${BRAND_GRADIENT} ${BRAND_SHADOW}`}
+          >
+            {downloading ? (
+              <span className="h-4 w-4 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+            ) : (
+              <DownloadIcon className="w-4 h-4" />
+            )}
+            Télécharger le contrat
+          </button>
         </div>
       </div>
     </div>

@@ -51,6 +51,22 @@ export function formatCout(value, options = {}) {
 }
 
 /**
+ * Total HT d'une ligne (PU × quantité, non arrondi) : affiche toutes les
+ * décimales significatives, entre 2 et 10. 0.006 → « 0,006 € », 299 → « 299,00 € ».
+ */
+export function formatMontantLigne(value) {
+  if (value === null || value === undefined || value === '') return '—';
+  const num = typeof value === 'number' ? value : parseFloat(String(value).replace(',', '.'));
+  if (!Number.isFinite(num)) return '—';
+  const frac = Math.abs(num).toFixed(10).replace(/0+$/, '').split('.')[1] || '';
+  const decimals = Math.min(10, Math.max(2, frac.length));
+  return num.toLocaleString('fr-FR', {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  }) + ' €';
+}
+
+/**
  * Format montant final (2 décimales, pour totaux facture)
  */
 export function formatMontant(value, formatFR = true) {

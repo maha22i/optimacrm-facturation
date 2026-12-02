@@ -3,11 +3,13 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth-context';
 import type { ApiResponse, ClientDetail } from '@/lib/types';
 import ChampsPersonnalisesForm from '@/components/ChampsPersonnalisesForm';
 import { useSiretLookup } from '@/lib/hooks/useSiretLookup';
 
 interface EditFormData {
+  numero_client: string;
   raison_sociale: string;
   forme_juridique: string;
   siret: string;
@@ -46,6 +48,10 @@ export default function ModifierClientPage() {
   const params = useParams();
   const router = useRouter();
   const clientId = params.id as string;
+  const { hasPermission } = useAuth();
+  // Même verrou que la suppression : un admin ne peut pas changer le code
+  // client tant que la permission n'est pas cochée sur son compte.
+  const codeVerrouille = !hasPermission('clients_renumber');
 
   const [form, setForm] = useState<EditFormData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -62,6 +68,7 @@ export default function ModifierClientPage() {
       setClientName(c.raison_sociale);
       setClientNumero(c.numero_client);
       setForm({
+        numero_client: c.numero_client,
         raison_sociale: c.raison_sociale,
         forme_juridique: c.forme_juridique,
         siret: c.siret || '',
@@ -170,6 +177,10 @@ export default function ModifierClientPage() {
   const validate = (): boolean => {
     if (!form) return false;
     const newErrors: Record<string, string> = {};
+    if (!codeVerrouille) {
+      if (!form.numero_client.trim()) newErrors.numero_client = 'Le code client est obligatoire';
+      else if (form.numero_client.trim().length > 10) newErrors.numero_client = 'Le code client ne peut pas dépasser 10 caractères';
+    }
     if (!form.raison_sociale.trim()) newErrors.raison_sociale = 'La raison sociale est obligatoire';
     if (!form.email_principal.trim()) newErrors.email_principal = "L'email est obligatoire";
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email_principal)) newErrors.email_principal = 'Email invalide';
@@ -185,6 +196,7 @@ export default function ModifierClientPage() {
     setSaving(true);
     try {
       const res = await api.put<{ data: { contrats_resilies?: unknown[] } }>(`/clients/${clientId}`, {
+        numero_client: form.numero_client.trim(),
         raison_sociale: form.raison_sociale,
         forme_juridique: form.forme_juridique,
         siret: form.siret || null,
@@ -306,6 +318,30 @@ export default function ModifierClientPage() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            {/* Code client */}
+            <div className="sm:col-span-2">
+              <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                Code client{' '}
+                {codeVerrouille && <span className="text-xs font-normal text-gray-400">(figé)</span>}
+              </label>
+              <input
+                value={form.numero_client}
+                onChange={e => updateField('numero_client', e.target.value)}
+                maxLength={10}
+                readOnly={codeVerrouille}
+                disabled={codeVerrouille}
+                className={codeVerrouille
+                  ? 'w-full rounded-xl border border-gray-200 bg-gray-100 py-2.5 px-3.5 text-sm font-mono text-gray-600 outline-none cursor-not-allowed sm:max-w-xs'
+                  : `${inputClass('numero_client')} font-mono sm:max-w-xs`}
+              />
+              <FieldError error={errors.numero_client} />
+              {codeVerrouille && (
+                <p className="mt-1.5 text-xs text-gray-400">
+                  Le code client ne peut pas être modifié. Une autorisation manuelle est nécessaire, comme pour la suppression.
+                </p>
+              )}
+            </div>
+
             {/* Raison sociale – full width */}
             <div className="sm:col-span-2">
               <label className="block text-sm font-medium text-gray-700 mb-1.5">Raison sociale <span className="text-red-400">*</span></label>

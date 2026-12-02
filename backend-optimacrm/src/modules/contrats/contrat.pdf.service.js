@@ -1,6 +1,7 @@
 import { query } from '../../config/database.js';
 import { bucket, isFirebaseReady } from '../../config/firebase.js';
 import puppeteer from 'puppeteer';
+import { applyPdfTheme } from '../../utils/pdfTheme.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -116,9 +117,13 @@ async function getContratForPdf(contratId) {
   contrat.lignes = lignes;
 
   const { rows: machines } = await query(
-    `SELECT numero_serie, modele, marque, designation, site_installation, actif,
-            cout_copie_nb, cout_copie_couleur, volume_forfait_nb, volume_forfait_couleur
-     FROM contrat_machines WHERE contrat_id = $1 ORDER BY id`,
+    `SELECT cm.numero_serie, cm.modele, cm.marque, cm.designation, cm.actif,
+            cm.cout_copie_nb, cm.cout_copie_couleur, cm.volume_forfait_nb, cm.volume_forfait_couleur,
+            pm.site_installation
+     FROM contrat_machines cm
+     LEFT JOIN parc_machines pm ON pm.numero_serie = cm.numero_serie
+     WHERE cm.contrat_id = $1
+     ORDER BY cm.id`,
     [contratId],
   );
   contrat.machines = machines;
@@ -401,7 +406,7 @@ export async function generateContratPdf(contratId) {
     logoBase64 = await fetchLogoAsBase64(societe.logo_url);
   }
 
-  const html = generateContratHTML(contrat, societe, logoBase64);
+  const html = applyPdfTheme(generateContratHTML(contrat, societe, logoBase64), societe.couleur_principale);
 
   let browser;
   try {

@@ -25,6 +25,16 @@ export async function upsertCreancier(data) {
   const bicCheck = validateBIC(bic);
   if (!bicCheck.valid) throw ApiError.badRequest(bicCheck.error);
 
+  let nomCreancier = nom?.trim();
+  if (!nomCreancier) {
+    const societe = await query('SELECT raison_sociale FROM societe_config LIMIT 1');
+    nomCreancier = societe.rows[0]?.raison_sociale?.trim();
+  }
+  if (!nomCreancier) {
+    throw ApiError.badRequest('Nom du créancier requis (ou renseignez la raison sociale dans Paramètres > Société)');
+  }
+  nomCreancier = nomCreancier.substring(0, 70);
+
   const existing = await query('SELECT id FROM sepa_creancier LIMIT 1');
 
   if (existing.rows.length > 0) {
@@ -33,7 +43,7 @@ export async function upsertCreancier(data) {
        SET nom = $1, ics = $2, iban = $3, bic = $4, updated_at = NOW()
        WHERE id = $5
        RETURNING *`,
-      [nom || 'GROUPE INNOV', ics.trim(), ibanCheck.cleaned, bicCheck.cleaned, existing.rows[0].id]
+      [nomCreancier, ics.trim(), ibanCheck.cleaned, bicCheck.cleaned, existing.rows[0].id]
     );
     return rows[0];
   }
@@ -42,7 +52,7 @@ export async function upsertCreancier(data) {
     `INSERT INTO sepa_creancier (nom, ics, iban, bic)
      VALUES ($1, $2, $3, $4)
      RETURNING *`,
-    [nom || 'GROUPE INNOV', ics.trim(), ibanCheck.cleaned, bicCheck.cleaned]
+    [nomCreancier, ics.trim(), ibanCheck.cleaned, bicCheck.cleaned]
   );
   return rows[0];
 }

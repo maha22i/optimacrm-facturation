@@ -3,7 +3,7 @@ import fs from 'fs/promises';
 import { query, pool, getClient } from '../../config/database.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { bucket, isFirebaseReady } from '../../config/firebase.js';
-import { STATUTS_CONTRAT_EN_VIGUEUR } from '../contrats/contrat.service.js';
+import { STATUTS_CONTRAT_EN_VIGUEUR, normalizeClientCode } from '../contrats/contrat.service.js';
 
 const CLIENT_FIELDS = `
   id, numero_client, raison_sociale, forme_juridique, siret, siren,
@@ -143,9 +143,6 @@ export async function createClient(data) {
     if (existing.rows.length > 0) throw ApiError.conflict('Un client avec ce SIRET existe déjà');
   }
 
-  const emailDup = await query('SELECT id FROM clients WHERE email_principal = $1', [data.email_principal.toLowerCase()]);
-  if (emailDup.rows.length > 0) throw ApiError.conflict('Un client avec cet email existe déjà');
-
   if (data.iban) data.iban = data.iban.replace(/\s/g, '').toUpperCase();
   if (data.bic) data.bic = data.bic.replace(/\s/g, '').toUpperCase().slice(0, 11);
 
@@ -197,9 +194,44 @@ export async function createClient(data) {
   return result.rows[0];
 }
 
-export async function updateClient(id, data) {
-  const existing = await query('SELECT id FROM clients WHERE id = $1', [id]);
+export async function updateClient(id, data, { allowNumeroChange = false } = {}) {
+  const existing = await query('SELECT id, numero_client FROM clients WHERE id = $1', [id]);
   if (existing.rows.length === 0) throw ApiError.notFound('Client non trouvé');
+
+  // Le formulaire renvoie toujours le code. On ne bloque que s'il change
+  // vraiment : enregistrer le reste de la fiche doit rester possible.
+  const ancienNumero = existing.rows[0].numero_client;
+  let numeroModifie = false;
+  if (data.numero_client === null) delete data.numero_client;
+  if (data.numero_client !== undefined) {
+    const demande = String(data.numero_client).trim();
+    const actuel = String(ancienNumero ?? '').trim();
+    if (demande !== actuel) {
+      if (!allowNumeroChange) {
+        throw ApiError.forbidden(
+          'La modification du code client requiert une autorisation dédiée, qui doit vous être accordée par un administrateur.',
+        );
+      }
+      if (!demande) {
+        throw ApiError.badRequest('Le code client ne peut pas être vide');
+      }
+      if (demande.length > 10) {
+        throw ApiError.badRequest('Le code client ne peut pas dépasser 10 caractères');
+      }
+      // Les imports de contrats retrouvent le client par code normalisé :
+      // « gi-0322 » et « GI-322 » y désignent le même client.
+      const cible = normalizeClientCode(demande);
+      const autres = await query('SELECT numero_client FROM clients WHERE id != $1', [id]);
+      const conflit = autres.rows.find(r => normalizeClientCode(r.numero_client) === cible);
+      if (conflit) {
+        throw ApiError.conflict(`Le code client « ${demande} » est déjà utilisé par un autre client (${conflit.numero_client})`);
+      }
+      data.numero_client = demande;
+      numeroModifie = true;
+    } else {
+      delete data.numero_client;
+    }
+  }
 
   if (data.siret) {
     const dup = await query('SELECT id FROM clients WHERE siret = $1 AND id != $2', [data.siret, id]);
@@ -208,15 +240,11 @@ export async function updateClient(id, data) {
   }
 
   if (data.email_principal) {
-    const dup = await query('SELECT id FROM clients WHERE email_principal = $1 AND id != $2', [
-      data.email_principal.toLowerCase(), id,
-    ]);
-    if (dup.rows.length > 0) throw ApiError.conflict('Un client avec cet email existe déjà');
     data.email_principal = data.email_principal.toLowerCase();
   }
 
   const allowedFields = [
-    'raison_sociale', 'forme_juridique', 'siret', 'siren',
+    'numero_client', 'raison_sociale', 'forme_juridique', 'siret', 'siren',
     'tva_intracommunautaire', 'code_ape', 'numero_rcs', 'site_web', 'telephone_principal',
     'email_principal', 'email_comptabilite', 'statut', 'blocage_raison',
     'remise_globale', 'taux_tva_defaut', 'devise', 'plafond_encours',
@@ -242,14 +270,25 @@ export async function updateClient(id, data) {
   sets.push('updated_at = NOW()');
   vals.push(id);
 
+  // La RLS masque les clients des autres sociétés au contrôle ci-dessus,
+  // alors que l'unicité du code est globale : le conflit peut n'apparaître qu'ici.
   const result = await query(
     `UPDATE clients SET ${sets.join(', ')} WHERE id = $${nextIndex} RETURNING ${CLIENT_FIELDS}`,
     vals,
-  );
+  ).catch((err) => {
+    if (err?.code === '23505' && String(err.constraint || err.detail || '').includes('numero_client')) {
+      throw ApiError.conflict('Ce code client est déjà utilisé');
+    }
+    throw err;
+  });
 
   const updated = result.rows[0];
   const contrats_resilies = updated.statut === 'INACTIF' ? await resilierContratsDuClient(id) : [];
-  return { ...updated, contrats_resilies };
+  return {
+    ...updated,
+    contrats_resilies,
+    ...(numeroModifie ? { numero_client_precedent: ancienNumero } : {}),
+  };
 }
 
 export async function deleteClient(id) {

@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { api, ApiError } from '@/lib/api';
 import type {
-  ContratDetail, ContratLigne, ContratMachine, ContratAugmentation, Client,
+  ContratDetail, ContratLigne, ContratMachine, ServiceMachine, ContratAugmentation, Client,
   TypeContrat, Periodicite, StatutContrat, CategorieLigne,
   ApiResponse, PaginatedResponse, FactureDetail, ReleveCompteur,
   CatalogueProduit,
@@ -59,11 +59,70 @@ interface AugmentationInfo {
 interface LigneLocal extends Omit<ContratLigne, 'id' | 'contrat_id'> {
   id?: number;
   _key: string;
+  /** Machine du formulaire dont dérive une ligne générée (est_auto). */
+  _machineKey?: string | null;
 }
 
-interface MachineLocal extends Omit<ContratMachine, 'id' | 'contrat_id'> {
+/** Ligne renvoyée par l'aperçu serveur des lignes générées. */
+type LigneApercu = Omit<LigneLocal, '_key' | '_machineKey'> & { cle: string | null; machine_cle: string | null };
+
+const CHAMPS_MACHINE_ENVOYES = [
+  'numero_serie', 'modele', 'marque', 'designation',
+  'cout_copie_nb', 'cout_copie_couleur', 'cout_copie_t1', 'cout_copie_t2', 'cout_copie_t3',
+  'volume_forfait_nb', 'volume_forfait_couleur', 'volume_forfait_t1', 'volume_forfait_t2',
+  'actif', 'catalogue_produit_id',
+] as const;
+
+type ChampNumeriqueMachine =
+  | 'cout_copie_nb' | 'cout_copie_couleur' | 'cout_copie_t1' | 'cout_copie_t2' | 'cout_copie_t3'
+  | 'volume_forfait_nb' | 'volume_forfait_couleur' | 'volume_forfait_t1' | 'volume_forfait_t2';
+
+const CHAMPS_COUTS_MACHINE: { champ: ChampNumeriqueMachine; libelle: string }[] = [
+  { champ: 'cout_copie_nb', libelle: 'N&B' },
+  { champ: 'cout_copie_couleur', libelle: 'Couleur' },
+  { champ: 'cout_copie_t1', libelle: 'T1' },
+  { champ: 'cout_copie_t2', libelle: 'T2' },
+  { champ: 'cout_copie_t3', libelle: 'T3' },
+];
+
+const CHAMPS_VOLUMES_MACHINE: { champ: ChampNumeriqueMachine; libelle: string }[] = [
+  { champ: 'volume_forfait_nb', libelle: 'Forfait N&B' },
+  { champ: 'volume_forfait_couleur', libelle: 'Forfait Couleur' },
+  { champ: 'volume_forfait_t1', libelle: 'T1' },
+  { champ: 'volume_forfait_t2', libelle: 'T2' },
+];
+
+function champsMachine(m: MachineLocal) {
+  return {
+    ...Object.fromEntries(CHAMPS_MACHINE_ENVOYES.map(c => [c, m[c]])),
+    services: m.services.map(({ libelle, montant }) => ({ libelle, montant })),
+  };
+}
+
+function champsLigne(l: LigneLocal, ordre: number) {
+  return {
+    ordre,
+    categorie_ligne: l.categorie_ligne,
+    reference: l.reference,
+    designation: l.designation,
+    complement_info: l.complement_info,
+    quantite: l.quantite,
+    prix_unitaire_ht: l.prix_unitaire_ht,
+    remise_pourcentage: l.remise_pourcentage,
+    taux_tva: l.taux_tva,
+    catalogue_produit_id: l.catalogue_produit_id,
+    actif: l.actif,
+  };
+}
+
+interface ServiceLocal extends ServiceMachine {
+  _key: string;
+}
+
+interface MachineLocal extends Omit<ContratMachine, 'id' | 'contrat_id' | 'services'> {
   id?: number;
   _key: string;
+  services: ServiceLocal[];
 }
 
 // ---------------------------------------------------------------------------
@@ -115,6 +174,26 @@ const EMPTY_FORM: ContratFormData = {
 
 function uid() { return Math.random().toString(36).slice(2, 9); }
 
+/** Lignes du formulaire après application, côté serveur, de la règle des lignes machines. */
+async function apercuLignesMachines(machines: MachineLocal[], lignes: LigneLocal[]): Promise<LigneLocal[]> {
+  const res = await api.post<ApiResponse<LigneApercu[]>>('/contrats/lignes-machines/apercu', {
+    machines: machines.map(m => ({ ...m, ...champsMachine(m), cle: m._key })),
+    lignes: lignes.map(l => ({ ...l, cle: l._key, machine_cle: l._machineKey ?? null, est_auto: !!l.est_auto })),
+  });
+  return res.data.map(({ cle, machine_cle, ...l }) => ({
+    ...l,
+    _key: cle ?? uid(),
+    _machineKey: machine_cle,
+    quantite: toNumber(l.quantite) ?? 0,
+    prix_unitaire_ht: toNumber(l.prix_unitaire_ht) ?? 0,
+    remise_pourcentage: toNumber(l.remise_pourcentage) ?? 0,
+    taux_tva: toNumber(l.taux_tva) ?? 20,
+    complement_info: l.complement_info ?? null,
+    catalogue_produit_id: l.catalogue_produit_id ?? null,
+    actif: l.actif ?? true,
+  }));
+}
+
 function toDateInput(val: unknown): string {
   if (!val) return '';
   const s = String(val);
@@ -123,6 +202,233 @@ function toDateInput(val: unknown): string {
 
 function formatMoney(n: number) {
   return n.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
+}
+
+/** Nombre affiché au format FR (virgule), sans zéros inutiles. */
+function afficherNombre(n: number) {
+  return formatCout(n, { formatFR: true }) || '0';
+}
+
+const montantLigne = (l: LigneLocal) =>
+  l.quantite * l.prix_unitaire_ht * (1 - (l.remise_pourcentage || 0) / 100);
+
+/** Ligne « Abonnement » posée par l'import Capasoft : montant global, pas une ligne facturée. */
+const estAbonnementImporte = (l: LigneLocal) =>
+  l.actif && !l.est_auto && !l._machineKey && !l.machine_id && !l.reference
+  && (l.designation || '').trim().toLowerCase() === 'abonnement';
+
+// Référence et désignation des lignes qu'un import génère depuis une machine
+// (miroir de SIGNATURES dans lignesMachine.service.js) : non encore rattachées,
+// elles reprennent un forfait ou un service déjà facturé par la machine.
+const SIGNATURES_LIGNE_MACHINE = new Set([
+  'FORF1|Forfait coût copie noir et blanc', 'FORF2|Forfait coût copie couleur',
+  'CNTC|Service Pass', 'AUT|Service Collecteur', 'AUT|Service Divers', 'AUT|Service Autre',
+]);
+const repriseDUneMachine = (l: LigneLocal) =>
+  !l.est_auto && SIGNATURES_LIGNE_MACHINE.has(`${l.reference || ''}|${l.designation || ''}`);
+
+const aUnForfait = (m: MachineLocal) => m.volume_forfait_nb > 0 || m.volume_forfait_couleur > 0;
+
+/**
+ * Détail de ce que facture un contrat copieur à chaque période, dans l'ordre
+ * de la facture : chaque machine (forfaits, services, dépassement au relevé),
+ * puis les lignes saisies sur le contrat, facturées une seule fois.
+ */
+function DetailMontantCopieur({ machines, lignes }: { machines: MachineLocal[]; lignes: LigneLocal[] }) {
+  const actives = machines.filter(m => m.actif !== false);
+  if (actives.length === 0) return null;
+
+  // Lot à forfait partagé : une seule machine du lot a un forfait, les autres
+  // consomment dedans.
+  const machinesParLot = new Map<string, MachineLocal[]>();
+  for (const m of actives) {
+    if (!m.identifiant_lot) continue;
+    const lot = m.identifiant_lot.toUpperCase();
+    machinesParLot.set(lot, [...(machinesParLot.get(lot) ?? []), m]);
+  }
+  const porteuseDuLot = new Map<string, MachineLocal>();
+  for (const [lot, duLot] of machinesParLot) {
+    const porteuses = duLot.filter(aUnForfait);
+    if (duLot.length > 1 && porteuses.length === 1) porteuseDuLot.set(lot, porteuses[0]);
+  }
+
+  const detail = actives.map(m => {
+    const lot = m.identifiant_lot ? m.identifiant_lot.toUpperCase() : null;
+    const porteuse = lot ? porteuseDuLot.get(lot) : undefined;
+    const postes: { libelle: string; montant: number }[] = [];
+    if (m.volume_forfait_nb > 0) {
+      postes.push({
+        libelle: `Forfait N&B : ${afficherNombre(m.volume_forfait_nb)} copies × ${afficherNombre(m.cout_copie_nb)} €`,
+        montant: m.volume_forfait_nb * m.cout_copie_nb,
+      });
+    }
+    if (m.volume_forfait_couleur > 0) {
+      postes.push({
+        libelle: `Forfait couleur : ${afficherNombre(m.volume_forfait_couleur)} copies × ${afficherNombre(m.cout_copie_couleur)} €`,
+        montant: m.volume_forfait_couleur * m.cout_copie_couleur,
+      });
+    }
+    for (const s of m.services) {
+      if (s.montant !== 0) postes.push({ libelle: s.libelle || 'Service sans nom', montant: s.montant });
+    }
+
+    let variable: string | null = null;
+    if (porteuse && porteuse !== m) {
+      variable = `Sans forfait propre : ses copies sont décomptées du forfait de la machine ${porteuse.numero_serie}.`;
+    } else if (aUnForfait(m)) {
+      variable = porteuse === m
+        ? `+ dépassement au relevé : copies du lot ${lot} au-delà du forfait × coût copie.`
+        : '+ dépassement au relevé compteur de la machine : copies au-delà du forfait × coût copie.';
+    } else if (m.cout_copie_nb > 0 || m.cout_copie_couleur > 0) {
+      variable = `Au compteur : copies relevées × ${afficherNombre(m.cout_copie_nb)} € (N&B)`
+        + (m.cout_copie_couleur > 0 ? ` et × ${afficherNombre(m.cout_copie_couleur)} € (couleur)` : '') + '.';
+    }
+
+    return { machine: m, postes, variable, total: postes.reduce((s, p) => s + p.montant, 0) };
+  });
+
+  const reprises = lignes.filter(l => l.actif && repriseDUneMachine(l));
+  const lignesContrat = lignes.filter(l => l.actif && !l.est_auto && !estAbonnementImporte(l) && !repriseDUneMachine(l));
+  const abonnement = lignes.find(estAbonnementImporte);
+  const totalMachines = detail.reduce((s, d) => s + d.total, 0);
+  const totalLignes = lignesContrat.reduce((s, l) => s + montantLigne(l), 0);
+  const totalFacture = totalMachines + totalLignes;
+  const ecart = abonnement ? montantLigne(abonnement) - totalFacture : 0;
+
+  return (
+    <div className="rounded-lg border border-blue-100 bg-blue-50/40 p-4 space-y-3 text-xs text-gray-700">
+      <div>
+        <p className="text-sm font-semibold text-gray-900">Ce que facture ce contrat à chaque période</p>
+        <p className="text-gray-500 mt-0.5">
+          Chaque machine est facturée avec ses forfaits et ses services ; le dépassement est calculé machine par machine sur son relevé compteur.
+          Un service à facturer une seule fois pour tout le contrat (et non par machine) s&apos;ajoute avec « Ajouter une ligne ».
+        </p>
+      </div>
+
+      {detail.map(({ machine, postes, variable, total }) => (
+        <div key={machine._key} className="rounded-md bg-white border border-gray-100 p-3">
+          <div className="flex justify-between font-medium text-gray-900">
+            <span>
+              Machine {machine.numero_serie || '(sans n° de série)'}
+              {machine.identifiant_lot && <span className="ml-1 font-normal text-gray-500">— lot {machine.identifiant_lot}</span>}
+            </span>
+            <span>{formatMoney(total)}</span>
+          </div>
+          {postes.map((p, i) => (
+            <div key={i} className="flex justify-between pl-3 mt-1 text-gray-600">
+              <span>{p.libelle}</span>
+              <span>{formatMoney(p.montant)}</span>
+            </div>
+          ))}
+          {variable && <p className="pl-3 mt-1 text-blue-700">{variable}</p>}
+        </div>
+      ))}
+
+      {lignesContrat.length > 0 && (
+        <div className="rounded-md bg-white border border-gray-100 p-3">
+          <div className="flex justify-between font-medium text-gray-900">
+            <span>Lignes du contrat, facturées une seule fois</span>
+            <span>{formatMoney(totalLignes)}</span>
+          </div>
+          {lignesContrat.map(l => (
+            <div key={l._key} className="flex justify-between pl-3 mt-1 text-gray-600">
+              <span>{l.designation || l.categorie_ligne || 'Ligne sans désignation'}</span>
+              <span>{formatMoney(montantLigne(l))}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="flex justify-between border-t border-blue-100 pt-2 text-sm font-semibold text-gray-900">
+        <span>Montant fixe facturé par période (HT, hors dépassements)</span>
+        <span>{formatMoney(totalFacture)}</span>
+      </div>
+
+      {reprises.length > 0 && (
+        <p className="text-gray-600">
+          {reprises.length} ligne(s) importée(s) reprennent un forfait ou un service des machines
+          ({reprises.map(l => l.designation).join(', ')}) : elles ne sont pas facturées en plus et seront
+          rattachées à leur machine à l&apos;enregistrement.
+        </p>
+      )}
+
+      {abonnement && (
+        <p className={Math.abs(ecart) < 0.005 ? 'text-gray-600' : 'text-amber-700'}>
+          La ligne « Abonnement » ({formatMoney(montantLigne(abonnement))}) vient de l&apos;import Capasoft : c&apos;est le
+          montant de référence, elle n&apos;est pas ajoutée à la facture, qui est calculée depuis les machines ci-dessus.{' '}
+          {Math.abs(ecart) < 0.005
+            ? 'Les deux montants concordent.'
+            : `Le calcul des machines donne ${formatMoney(Math.abs(ecart))} de ${ecart > 0 ? 'moins' : 'plus'} : vérifiez les forfaits et services des machines.`}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Champ numérique : le 0 se vide au focus, virgule et point sont acceptés,
+ * l'affichage est au format FR et la valeur est figée au blur.
+ */
+function NumberInput({
+  value,
+  onChange,
+  className,
+  allowEmptyZero = true,
+  entier = false,
+}: {
+  value: number;
+  onChange: (n: number) => void;
+  className?: string;
+  allowEmptyZero?: boolean;
+  entier?: boolean;
+}) {
+  const [text, setText] = useState(() => afficherNombre(value));
+  const focused = useRef(false);
+
+  useEffect(() => {
+    if (!focused.current) setText(afficherNombre(value));
+  }, [value]);
+
+  function commit(raw: string) {
+    const n = toNumber(raw.replace(/\s/g, ''));
+    const final = n === null ? 0 : entier ? Math.round(n) : n;
+    onChange(final);
+    setText(afficherNombre(final));
+  }
+
+  return (
+    <input
+      type="text"
+      inputMode="decimal"
+      value={text}
+      className={className}
+      onFocus={(e) => {
+        focused.current = true;
+        if (allowEmptyZero && (value === 0 || text === '0')) {
+          setText('');
+        } else {
+          requestAnimationFrame(() => e.target.select());
+        }
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        const normalized = raw.replace(/\s/g, '').replace(',', '.');
+        const motif = entier ? /^-?\d*$/ : /^-?\d*\.?\d*$/;
+        if (normalized !== '' && !motif.test(normalized)) return;
+        setText(raw);
+        if (normalized === '' || normalized === '-' || normalized === '.') {
+          if (allowEmptyZero) onChange(0);
+          return;
+        }
+        const n = parseFloat(normalized);
+        if (!isNaN(n)) onChange(n);
+      }}
+      onBlur={() => {
+        focused.current = false;
+        commit(text);
+      }}
+    />
+  );
 }
 
 const TYPE_BADGES: Record<TypeContrat, { label: string; color: string; icon: string }> = {
@@ -233,6 +539,45 @@ export default function ContratForm({ contratId }: { contratId?: number }) {
   // Chargement données existantes
   // ---------------------------------------------------------------------------
 
+  const chargerLignesEtMachines = useCallback((c: ContratDetail) => {
+    const machinesLocales: MachineLocal[] = c.machines.map(m => ({
+      ...m,
+      _key: uid(),
+      cout_copie_nb: toNumber(m.cout_copie_nb) ?? 0,
+      cout_copie_couleur: toNumber(m.cout_copie_couleur) ?? 0,
+      cout_copie_t1: toNumber(m.cout_copie_t1) ?? 0,
+      cout_copie_t2: toNumber(m.cout_copie_t2) ?? 0,
+      cout_copie_t3: toNumber(m.cout_copie_t3) ?? 0,
+      services: (m.services ?? []).map(s => ({ _key: uid(), libelle: s.libelle, montant: toNumber(s.montant) ?? 0 })),
+      volume_forfait_nb: toNumber(m.volume_forfait_nb) ?? 0,
+      volume_forfait_couleur: toNumber(m.volume_forfait_couleur) ?? 0,
+      volume_forfait_t1: toNumber(m.volume_forfait_t1) ?? 0,
+      volume_forfait_t2: toNumber(m.volume_forfait_t2) ?? 0,
+    }));
+    const cleParMachineId = new Map(machinesLocales.map(m => [m.id, m._key]));
+    const lignesLocales: LigneLocal[] = c.lignes.map(l => ({
+      ...l,
+      _key: uid(),
+      _machineKey: l.machine_id ? cleParMachineId.get(l.machine_id) ?? null : null,
+      quantite: toNumber(l.quantite) ?? 0,
+      prix_unitaire_ht: toNumber(l.prix_unitaire_ht) ?? 0,
+      remise_pourcentage: toNumber(l.remise_pourcentage) ?? 0,
+      taux_tva: toNumber(l.taux_tva) ?? 20,
+    }));
+    setMachines(machinesLocales);
+    setLignes(lignesLocales);
+
+    // Un contrat importé peut porter des lignes qui ne suivent pas encore ses
+    // machines (montant « Abonnement » Capasoft, lignes non rattachées) : la
+    // fiche affiche d'emblée le calcul des machines, enregistré au prochain
+    // enregistrement.
+    if (c.type_contrat === 'Copieur' && machinesLocales.length > 0) {
+      apercuLignesMachines(machinesLocales, lignesLocales)
+        .then(setLignes)
+        .catch(() => { /* lignes chargées conservées */ });
+    }
+  }, []);
+
   useEffect(() => {
     if (!contratId) return;
     (async () => {
@@ -275,29 +620,7 @@ export default function ContratForm({ contratId }: { contratId?: number }) {
           derniere_date: toDateInput(c.augmentation_derniere_date) || null,
           nb_appliquees: c.augmentation_nb_appliquees ?? 0,
         });
-        setLignes(c.lignes.map(l => ({
-          ...l,
-          _key: uid(),
-          quantite: toNumber(l.quantite) ?? 0,
-          prix_unitaire_ht: toNumber(l.prix_unitaire_ht) ?? 0,
-          remise_pourcentage: toNumber(l.remise_pourcentage) ?? 0,
-          taux_tva: toNumber(l.taux_tva) ?? 20,
-        })));
-        setMachines(c.machines.map(m => ({
-          ...m,
-          _key: uid(),
-          cout_copie_nb: toNumber(m.cout_copie_nb) ?? 0,
-          cout_copie_couleur: toNumber(m.cout_copie_couleur) ?? 0,
-          cout_copie_t1: toNumber(m.cout_copie_t1) ?? 0,
-          cout_copie_t2: toNumber(m.cout_copie_t2) ?? 0,
-          cout_copie_t3: toNumber(m.cout_copie_t3) ?? 0,
-          service_connectic: toNumber(m.service_connectic) ?? 0,
-          service_collecteur: toNumber(m.service_collecteur) ?? 0,
-          service_divers: toNumber(m.service_divers) ?? 0,
-          service_autre: toNumber(m.service_autre) ?? 0,
-          volume_forfait_nb: toNumber(m.volume_forfait_nb) ?? 0,
-          volume_forfait_couleur: toNumber(m.volume_forfait_couleur) ?? 0,
-        })));
+        chargerLignesEtMachines(c);
         if (c.client_raison_sociale) {
           setSelectedClient({ id: c.client_id, raison_sociale: c.client_raison_sociale, numero_client: c.client_code || '' } as Client);
           setClientSearch(c.client_raison_sociale);
@@ -317,7 +640,7 @@ export default function ContratForm({ contratId }: { contratId?: number }) {
         setLoading(false);
       }
     })();
-  }, [contratId, router]);
+  }, [contratId, router, chargerLignesEtMachines]);
 
   // ---------------------------------------------------------------------------
   // Recherche client
@@ -470,7 +793,9 @@ export default function ContratForm({ contratId }: { contratId?: number }) {
   };
 
   const removeLigne = (key: string) => {
-    setLignes(prev => prev.filter(l => l._key !== key));
+    const suivantes = lignes.filter(l => l._key !== key);
+    setLignes(suivantes);
+    void rafraichirLignesMachines(machines, suivantes);
   };
 
   // ---------------------------------------------------------------------------
@@ -496,10 +821,7 @@ export default function ContratForm({ contratId }: { contratId?: number }) {
       dernier_compteur_nb: 0,
       dernier_compteur_couleur: 0,
       date_dernier_releve: null,
-      service_connectic: 0,
-      service_collecteur: 0,
-      service_divers: 0,
-      service_autre: 0,
+      services: [],
       actif: true,
       catalogue_produit_id: null,
     });
@@ -509,20 +831,64 @@ export default function ContratForm({ contratId }: { contratId?: number }) {
     setMachineModalOpen(true);
   };
 
+  // Les lignes générées (forfaits, services) suivent les machines. La règle vit
+  // côté serveur : l'aperçu l'applique à l'état du formulaire, l'enregistrement
+  // la rejoue en base.
+  const rafraichirLignesMachines = async (machinesCourantes: MachineLocal[], lignesCourantes: LigneLocal[] = lignes) => {
+    if (form.type_contrat !== 'Copieur') return;
+    try {
+      setLignes(await apercuLignesMachines(machinesCourantes, lignesCourantes));
+    } catch (err) {
+      setToast({
+        message: err instanceof ApiError ? err.message : 'Lignes de la machine non recalculées',
+        type: 'error',
+      });
+    }
+  };
+
+  const majChampMachine = (champ: ChampNumeriqueMachine, valeur: number) => {
+    setMachineModal(prev => (prev ? { ...prev, [champ]: valeur } : prev));
+  };
+
+  const ajouterService = () => {
+    setMachineModal(prev => (prev ? { ...prev, services: [...prev.services, { _key: uid(), libelle: '', montant: 0 }] } : prev));
+  };
+
+  const majService = (key: string, modif: Partial<ServiceMachine>) => {
+    setMachineModal(prev => (prev
+      ? { ...prev, services: prev.services.map(s => (s._key === key ? { ...s, ...modif } : s)) }
+      : prev));
+  };
+
+  const retirerService = (key: string) => {
+    setMachineModal(prev => (prev ? { ...prev, services: prev.services.filter(s => s._key !== key) } : prev));
+  };
+
   const saveMachine = () => {
     if (!machineModal) return;
     if (!machineModal.numero_serie) return;
-    setMachines(prev => {
-      const idx = prev.findIndex(m => m._key === machineModal._key);
-      if (idx >= 0) { const arr = [...prev]; arr[idx] = machineModal; return arr; }
-      return [...prev, machineModal];
-    });
+    const services = machineModal.services
+      .map(s => ({ ...s, libelle: s.libelle.trim() }))
+      .filter(s => s.libelle !== '' || s.montant !== 0);
+    if (services.some(s => s.libelle === '')) {
+      setToast({ message: 'Donnez un nom à chaque service associé', type: 'error' });
+      return;
+    }
+    const machine = { ...machineModal, services };
+    const idx = machines.findIndex(m => m._key === machine._key);
+    const suivantes = idx >= 0
+      ? machines.map(m => (m._key === machine._key ? machine : m))
+      : [...machines, machine];
+    setMachines(suivantes);
     setMachineModalOpen(false);
     setMachineModal(null);
+    void rafraichirLignesMachines(suivantes);
   };
 
   const removeMachine = (key: string) => {
-    setMachines(prev => prev.filter(m => m._key !== key));
+    const suivantes = machines.filter(m => m._key !== key);
+    setMachines(suivantes);
+    void rafraichirLignesMachines(suivantes);
   };
 
   // ---------------------------------------------------------------------------
@@ -578,37 +944,67 @@ export default function ContratForm({ contratId }: { contratId?: number }) {
         // le backend l'ignore. S'il a changé sans autorisation, il refuse.
         numero_contrat: isEdit ? form.numero_contrat.trim() : (form.numero_contrat.trim() || undefined),
         champs_personnalises: champsPersoValeurs,
-        lignes: lignes.map((l, i) => ({
-          ...l,
-          ordre: i,
-          _key: undefined,
-          id: undefined,
-        })),
-        machines: machines.map(m => ({
-          ...m,
-          _key: undefined,
-          id: undefined,
-        })),
+        // Les lignes générées sont recalculées depuis les machines par le serveur.
+        lignes: lignes.map((l, i) => ({ ...champsLigne(l, i), est_auto: !!l.est_auto })),
+        machines: machines.map(champsMachine),
       };
 
       if (isEdit) {
         await api.put(`/contrats/${contratId}`, payload);
-        // Also sync lignes and machines individually if editing
-        // For simplicity, delete all then re-add
         const existing = await api.get<ApiResponse<ContratDetail>>(`/contrats/${contratId}`);
-        for (const l of existing.data.lignes) {
-          await api.delete(`/contrats/${contratId}/lignes/${l.id}`);
-        }
+
+        // Machines retirées du formulaire : leurs lignes générées partent avec.
+        const idsConserves = new Set(machines.map(m => m.id).filter(Boolean));
         for (const m of existing.data.machines) {
-          await api.delete(`/contrats/${contratId}/machines/${m.id}`);
+          if (!idsConserves.has(m.id)) await api.delete(`/contrats/${contratId}/machines/${m.id}`);
         }
+
+        // Lignes manuelles : remplacées par celles du formulaire. Les lignes
+        // générées ne sont jamais renvoyées, la synchronisation machine les tient.
+        for (const l of existing.data.lignes) {
+          if (!l.est_auto) await api.delete(`/contrats/${contratId}/lignes/${l.id}`);
+        }
+        const idParLigne = new Map<string, number>();
         for (let i = 0; i < lignes.length; i++) {
           const l = lignes[i];
-          await api.post(`/contrats/${contratId}/lignes`, { ...l, ordre: i, _key: undefined, id: undefined });
+          if (l.est_auto) continue;
+          const cree = await api.post<ApiResponse<{ id: number }>>(`/contrats/${contratId}/lignes`, champsLigne(l, i));
+          idParLigne.set(l._key, cree.data.id);
         }
+
+        // Machines conservées en PUT (identifiants, lot et relevés préservés),
+        // nouvelles en POST : chaque appel resynchronise les lignes générées.
+        const idParMachine = new Map<string, number>();
         for (const m of machines) {
-          await api.post(`/contrats/${contratId}/machines`, { ...m, _key: undefined, id: undefined });
+          if (m.id) {
+            await api.put(`/contrats/${contratId}/machines/${m.id}`, champsMachine(m));
+            idParMachine.set(m._key, m.id);
+          } else {
+            const cree = await api.post<ApiResponse<{ id: number }>>(`/contrats/${contratId}/machines`, champsMachine(m));
+            idParMachine.set(m._key, cree.data.id);
+          }
         }
+
+        // Ordre affiché : les lignes générées ont pu être recréées côté serveur,
+        // on les retrouve par machine + référence + désignation.
+        const apres = await api.get<ApiResponse<ContratDetail>>(`/contrats/${contratId}`);
+        const restantes = [...apres.data.lignes];
+        const ordonnees = lignes.map(l => {
+          const idx = restantes.findIndex(r => (l.est_auto
+            ? r.est_auto && r.machine_id === idParMachine.get(l._machineKey ?? '')
+              && r.reference === l.reference && r.designation === l.designation
+            : r.id === idParLigne.get(l._key)));
+          return idx >= 0 ? restantes.splice(idx, 1)[0] : null;
+        }).filter((r): r is ContratLigne => r !== null);
+        const ordreFinal = [...ordonnees, ...restantes];
+        for (let i = 0; i < ordreFinal.length; i++) {
+          if (ordreFinal[i].ordre !== i) {
+            await api.put(`/contrats/${contratId}/lignes/${ordreFinal[i].id}`, { ordre: i });
+          }
+        }
+
+        const recharge = await api.get<ApiResponse<ContratDetail>>(`/contrats/${contratId}`);
+        chargerLignesEtMachines(recharge.data);
         // On est déjà sur /contrats/[id] : pas de navigation, sinon le
         // composant n'est pas remonté et l'état resterait figé.
         setToast({ message: `Contrat ${form.numero_contrat} enregistré`, type: 'success' });
@@ -1158,6 +1554,30 @@ export default function ContratForm({ contratId }: { contratId?: number }) {
                   <tbody className="divide-y divide-gray-50">
                     {lignes.map((l, idx) => {
                       const total = l.quantite * l.prix_unitaire_ht * (1 - (l.remise_pourcentage || 0) / 100);
+                      if (l.est_auto) {
+                        const serie = machines.find(m => m._key === l._machineKey)?.numero_serie
+                          || l.machine_numero_serie || '';
+                        return (
+                          <tr key={l._key} className="bg-blue-50/30">
+                            <td className="px-3 py-1.5 text-gray-400 text-center">{idx + 1}</td>
+                            <td className="px-3 py-1.5 text-xs text-gray-700">{l.categorie_ligne || '—'}</td>
+                            <td className="px-3 py-1.5 text-xs text-gray-700">{l.reference || '—'}</td>
+                            <td className="px-3 py-1.5 text-xs text-gray-700">
+                              {l.designation}
+                              <p className="text-[11px] text-blue-600 mt-0.5">
+                                Calculé depuis la machine {serie} — modifiez la machine
+                              </p>
+                            </td>
+                            <td className="px-3 py-1.5 text-right text-xs text-gray-700">{afficherNombre(l.quantite)}</td>
+                            <td className="px-3 py-1.5 text-right text-xs text-gray-700">{afficherNombre(l.prix_unitaire_ht)}</td>
+                            <td className="px-3 py-1.5 text-right text-xs text-gray-700">{afficherNombre(l.taux_tva)}%</td>
+                            <td className="px-3 py-1.5 text-right font-medium text-gray-900 text-xs whitespace-nowrap">
+                              {formatMoney(total)}
+                            </td>
+                            <td className="px-3 py-1.5" />
+                          </tr>
+                        );
+                      }
                       return (
                         <tr key={l._key} className="hover:bg-gray-50/50">
                           <td className="px-3 py-1.5 text-gray-400 text-center">{idx + 1}</td>
@@ -1180,12 +1600,18 @@ export default function ContratForm({ contratId }: { contratId?: number }) {
                               placeholder="Désignation" className="w-full rounded border border-gray-200 px-2 py-1 text-xs focus:border-blue-300 outline-none" />
                           </td>
                           <td className="px-3 py-1.5">
-                            <input type="number" step="0.01" value={l.quantite} onChange={e => updateLigne(l._key, 'quantite', parseFloat(e.target.value) || 0)}
-                              className="w-full rounded border border-gray-200 px-2 py-1 text-xs text-right focus:border-blue-300 outline-none" />
+                            <NumberInput
+                              value={l.quantite}
+                              onChange={n => updateLigne(l._key, 'quantite', n)}
+                              className="w-full rounded border border-gray-200 px-2 py-1 text-xs text-right focus:border-blue-300 outline-none"
+                            />
                           </td>
                           <td className="px-3 py-1.5">
-                            <input type="number" step="0.0000000001" value={l.prix_unitaire_ht} onChange={e => updateLigne(l._key, 'prix_unitaire_ht', toNumber(e.target.value) ?? 0)}
-                              className="w-full rounded border border-gray-200 px-2 py-1 text-xs text-right focus:border-blue-300 outline-none" />
+                            <NumberInput
+                              value={l.prix_unitaire_ht}
+                              onChange={n => updateLigne(l._key, 'prix_unitaire_ht', n)}
+                              className="w-full rounded border border-gray-200 px-2 py-1 text-xs text-right focus:border-blue-300 outline-none"
+                            />
                           </td>
                           <td className="px-3 py-1.5">
                             <select value={l.taux_tva} onChange={e => updateLigne(l._key, 'taux_tva', parseFloat(e.target.value))}
@@ -1217,6 +1643,8 @@ export default function ContratForm({ contratId }: { contratId?: number }) {
               <p className="text-sm text-gray-400 text-center py-4">Aucune ligne ajoutée</p>
             )}
 
+            {form.type_contrat === 'Copieur' && <DetailMontantCopieur machines={machines} lignes={lignes} />}
+
             {/* FTC / PLC / Totaux */}
             <div className="border-t border-gray-100 pt-4 mt-4">
               <div className="flex flex-col items-end gap-2">
@@ -1226,15 +1654,21 @@ export default function ContratForm({ contratId }: { contratId?: number }) {
 
                   <span className="text-gray-500 text-right flex items-center gap-2 justify-end">
                     FTC :
-                    <input type="number" step="0.01" value={form.ftc} onChange={e => updateField('ftc', parseFloat(e.target.value) || 0)}
-                      className="w-20 rounded border border-gray-200 px-2 py-1 text-xs text-right focus:border-blue-300 outline-none" />
+                    <NumberInput
+                      value={form.ftc}
+                      onChange={n => updateField('ftc', n)}
+                      className="w-20 rounded border border-gray-200 px-2 py-1 text-xs text-right focus:border-blue-300 outline-none"
+                    />
                   </span>
                   <span className="text-right font-medium text-gray-900">{formatMoney(form.ftc)}</span>
 
                   <span className="text-gray-500 text-right flex items-center gap-2 justify-end">
                     PLC :
-                    <input type="number" step="0.01" value={form.ect} onChange={e => updateField('ect', parseFloat(e.target.value) || 0)}
-                      className="w-20 rounded border border-gray-200 px-2 py-1 text-xs text-right focus:border-blue-300 outline-none" />
+                    <NumberInput
+                      value={form.ect}
+                      onChange={n => updateField('ect', n)}
+                      className="w-20 rounded border border-gray-200 px-2 py-1 text-xs text-right focus:border-blue-300 outline-none"
+                    />
                   </span>
                   <span className="text-right font-medium text-gray-900">{formatMoney(form.ect)}</span>
 
@@ -1624,84 +2058,77 @@ export default function ContratForm({ contratId }: { contratId?: number }) {
               <div>
                 <h4 className="text-sm font-medium text-gray-700 mb-3">Coûts copie</h4>
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-                  <div>
-                    <label className="block text-xs text-gray-500 mb-1">N&B</label>
-                    <input type="number" step="0.0000000001" value={machineModal.cout_copie_nb ?? ''} onChange={e => setMachineModal({ ...machineModal, cout_copie_nb: toNumber(e.target.value) ?? 0 })}
-                      className="w-full rounded border border-gray-200 px-2 py-1.5 text-sm text-right focus:border-blue-300 outline-none" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-gray-500 mb-1">Couleur</label>
-                    <input type="number" step="0.0000000001" value={machineModal.cout_copie_couleur ?? ''} onChange={e => setMachineModal({ ...machineModal, cout_copie_couleur: toNumber(e.target.value) ?? 0 })}
-                      className="w-full rounded border border-gray-200 px-2 py-1.5 text-sm text-right focus:border-blue-300 outline-none" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-gray-500 mb-1">T1</label>
-                    <input type="number" step="0.0000000001" value={machineModal.cout_copie_t1 ?? ''} onChange={e => setMachineModal({ ...machineModal, cout_copie_t1: toNumber(e.target.value) ?? 0 })}
-                      className="w-full rounded border border-gray-200 px-2 py-1.5 text-sm text-right focus:border-blue-300 outline-none" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-gray-500 mb-1">T2</label>
-                    <input type="number" step="0.0000000001" value={machineModal.cout_copie_t2 ?? ''} onChange={e => setMachineModal({ ...machineModal, cout_copie_t2: toNumber(e.target.value) ?? 0 })}
-                      className="w-full rounded border border-gray-200 px-2 py-1.5 text-sm text-right focus:border-blue-300 outline-none" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-gray-500 mb-1">T3</label>
-                    <input type="number" step="0.0000000001" value={machineModal.cout_copie_t3 ?? ''} onChange={e => setMachineModal({ ...machineModal, cout_copie_t3: toNumber(e.target.value) ?? 0 })}
-                      className="w-full rounded border border-gray-200 px-2 py-1.5 text-sm text-right focus:border-blue-300 outline-none" />
-                  </div>
+                  {CHAMPS_COUTS_MACHINE.map(({ champ, libelle }) => (
+                    <div key={champ}>
+                      <label className="block text-xs text-gray-500 mb-1">{libelle}</label>
+                      <NumberInput
+                        value={machineModal[champ]}
+                        onChange={n => majChampMachine(champ, n)}
+                        className="w-full rounded border border-gray-200 px-2 py-1.5 text-sm text-right focus:border-blue-300 outline-none"
+                      />
+                    </div>
+                  ))}
                 </div>
               </div>
 
               <div>
                 <h4 className="text-sm font-medium text-gray-700 mb-3">Volumes forfaitaires</h4>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div>
-                    <label className="block text-xs text-gray-500 mb-1">Forfait N&B</label>
-                    <input type="number" value={machineModal.volume_forfait_nb} onChange={e => setMachineModal({ ...machineModal, volume_forfait_nb: parseInt(e.target.value) || 0 })}
-                      className="w-full rounded border border-gray-200 px-2 py-1.5 text-sm text-right focus:border-blue-300 outline-none" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-gray-500 mb-1">Forfait Couleur</label>
-                    <input type="number" value={machineModal.volume_forfait_couleur} onChange={e => setMachineModal({ ...machineModal, volume_forfait_couleur: parseInt(e.target.value) || 0 })}
-                      className="w-full rounded border border-gray-200 px-2 py-1.5 text-sm text-right focus:border-blue-300 outline-none" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-gray-500 mb-1">T1</label>
-                    <input type="number" value={machineModal.volume_forfait_t1} onChange={e => setMachineModal({ ...machineModal, volume_forfait_t1: parseInt(e.target.value) || 0 })}
-                      className="w-full rounded border border-gray-200 px-2 py-1.5 text-sm text-right focus:border-blue-300 outline-none" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-gray-500 mb-1">T2</label>
-                    <input type="number" value={machineModal.volume_forfait_t2} onChange={e => setMachineModal({ ...machineModal, volume_forfait_t2: parseInt(e.target.value) || 0 })}
-                      className="w-full rounded border border-gray-200 px-2 py-1.5 text-sm text-right focus:border-blue-300 outline-none" />
-                  </div>
+                  {CHAMPS_VOLUMES_MACHINE.map(({ champ, libelle }) => (
+                    <div key={champ}>
+                      <label className="block text-xs text-gray-500 mb-1">{libelle}</label>
+                      <NumberInput
+                        entier
+                        value={machineModal[champ]}
+                        onChange={n => majChampMachine(champ, n)}
+                        className="w-full rounded border border-gray-200 px-2 py-1.5 text-sm text-right focus:border-blue-300 outline-none"
+                      />
+                    </div>
+                  ))}
                 </div>
               </div>
 
               <div>
-                <h4 className="text-sm font-medium text-gray-700 mb-3">Services associés</h4>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div>
-                    <label className="block text-xs text-gray-500 mb-1">Connectic</label>
-                    <input type="number" step="0.0000000001" value={machineModal.service_connectic ?? ''} onChange={e => setMachineModal({ ...machineModal, service_connectic: toNumber(e.target.value) ?? 0 })}
-                      className="w-full rounded border border-gray-200 px-2 py-1.5 text-sm text-right focus:border-blue-300 outline-none" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-gray-500 mb-1">Collecteur</label>
-                    <input type="number" step="0.0000000001" value={machineModal.service_collecteur ?? ''} onChange={e => setMachineModal({ ...machineModal, service_collecteur: toNumber(e.target.value) ?? 0 })}
-                      className="w-full rounded border border-gray-200 px-2 py-1.5 text-sm text-right focus:border-blue-300 outline-none" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-gray-500 mb-1">Divers</label>
-                    <input type="number" step="0.0000000001" value={machineModal.service_divers ?? ''} onChange={e => setMachineModal({ ...machineModal, service_divers: toNumber(e.target.value) ?? 0 })}
-                      className="w-full rounded border border-gray-200 px-2 py-1.5 text-sm text-right focus:border-blue-300 outline-none" />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-gray-500 mb-1">Autre</label>
-                    <input type="number" step="0.0000000001" value={machineModal.service_autre ?? ''} onChange={e => setMachineModal({ ...machineModal, service_autre: toNumber(e.target.value) ?? 0 })}
-                      className="w-full rounded border border-gray-200 px-2 py-1.5 text-sm text-right focus:border-blue-300 outline-none" />
-                  </div>
+                <div className="flex items-center justify-between mb-3">
+                  <h4 className="text-sm font-medium text-gray-700">Services associés</h4>
+                  <button type="button" onClick={ajouterService}
+                    className="text-sm font-medium text-blue-600 hover:text-blue-700 cursor-pointer">
+                    + Ajouter un service
+                  </button>
                 </div>
+                {machineModal.services.length === 0 ? (
+                  <p className="text-sm text-gray-400">Aucun service associé</p>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-[1fr_9rem_2rem] gap-2 text-xs text-gray-500">
+                      <span>Nom du service</span>
+                      <span className="text-right">Montant HT / période</span>
+                      <span />
+                    </div>
+                    {machineModal.services.map(s => (
+                      <div key={s._key} className="grid grid-cols-[1fr_9rem_2rem] gap-2 items-center">
+                        <input
+                          type="text"
+                          value={s.libelle}
+                          placeholder="Ex. KPAX, Collecteur…"
+                          onChange={e => majService(s._key, { libelle: e.target.value })}
+                          className="w-full rounded border border-gray-200 px-2 py-1.5 text-sm focus:border-blue-300 outline-none"
+                        />
+                        <NumberInput
+                          value={s.montant}
+                          onChange={n => majService(s._key, { montant: n })}
+                          className="w-full rounded border border-gray-200 px-2 py-1.5 text-sm text-right focus:border-blue-300 outline-none"
+                        />
+                        <button type="button" onClick={() => retirerService(s._key)} title="Retirer ce service"
+                          className="h-8 w-8 flex items-center justify-center rounded text-gray-400 hover:text-red-600 hover:bg-red-50 cursor-pointer">
+                          <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18 18 6M6 6l12 12" />
+                          </svg>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 

@@ -1,0 +1,17 @@
+.git
+.gitignore
+node_modules
+.next
+.env
+.env.*
+deploy/env/backend.env
+deploy/rsync-exclude.txt
+uploads
+.DS_Store
+*.log
+next-env.d.ts
+*.tsbuildinfo
+.cursor
+*.XLS
+*.xls
+*.xlsx

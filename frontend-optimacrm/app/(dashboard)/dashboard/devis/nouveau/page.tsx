@@ -4,6 +4,10 @@ import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { api } from '@/lib/api';
+import SocieteEntete from '@/components/SocieteEntete';
+import DecimalInput from '@/components/DecimalInput';
+import { formatMontantLigne } from '@/lib/utils/formatNumber';
+import { clearDraft, getDraft, setDraft } from '@/lib/draft-store';
 import type {
   ApiResponse,
   PaginatedResponse,
@@ -192,7 +196,19 @@ function computeSousTotal(lignes: LigneForm[], index: number): number {
 // Composant principal
 // ---------------------------------------------------------------------------
 
-const DEVIS_DRAFT_KEY = 'optimacrm_devis_nouveau_draft';
+const DEVIS_DRAFT_KEY = 'devis_nouveau';
+
+interface DevisDraft {
+  objet: string;
+  dateEmission: string;
+  dateValidite: string;
+  referenceClient: string;
+  conditionsPaiement: DelaiPaiement;
+  modePaiement: ModePaiement;
+  messageClient: string;
+  conditionsGenerales: string;
+  notesInternes: string;
+}
 
 export default function NouveauDevisPage() {
   const router = useRouter();
@@ -268,10 +284,9 @@ export default function NouveauDevisPage() {
         }).catch(() => {});
       }
       // Restaurer le brouillon sauvegardé
-      try {
-        const draft = localStorage.getItem(DEVIS_DRAFT_KEY);
-        if (draft) {
-          const d = JSON.parse(draft);
+      {
+        const d = getDraft<DevisDraft>(DEVIS_DRAFT_KEY);
+        if (d) {
           if (d.objet) setObjet(d.objet);
           if (d.dateEmission) setDateEmission(d.dateEmission);
           if (d.dateValidite) setDateValidite(d.dateValidite);
@@ -281,9 +296,9 @@ export default function NouveauDevisPage() {
           if (d.messageClient) setMessageClient(d.messageClient);
           if (d.conditionsGenerales) setConditionsGenerales(d.conditionsGenerales);
           if (d.notesInternes) setNotesInternes(d.notesInternes);
-          localStorage.removeItem(DEVIS_DRAFT_KEY);
+          clearDraft(DEVIS_DRAFT_KEY);
         }
-      } catch { /* ignore */ }
+      }
       // Nettoyer l'URL
       window.history.replaceState({}, '', '/dashboard/devis/nouveau');
     }
@@ -395,19 +410,17 @@ export default function NouveauDevisPage() {
 
   const goToCreateClient = useCallback(() => {
     // Sauvegarder le brouillon du devis en cours
-    try {
-      localStorage.setItem(DEVIS_DRAFT_KEY, JSON.stringify({
-        objet,
-        dateEmission,
-        dateValidite,
-        referenceClient,
-        conditionsPaiement,
-        modePaiement,
-        messageClient,
-        conditionsGenerales,
-        notesInternes,
-      }));
-    } catch { /* ignore */ }
+    setDraft(DEVIS_DRAFT_KEY, {
+      objet,
+      dateEmission,
+      dateValidite,
+      referenceClient,
+      conditionsPaiement,
+      modePaiement,
+      messageClient,
+      conditionsGenerales,
+      notesInternes,
+    } satisfies DevisDraft);
     router.push('/dashboard/clients/nouveau?returnTo=devis-nouveau');
   }, [objet, dateEmission, dateValidite, referenceClient, conditionsPaiement, modePaiement, messageClient, conditionsGenerales, notesInternes, router]);
 
@@ -713,11 +726,7 @@ export default function NouveauDevisPage() {
           {/* --- En-tête émetteur + dates --- */}
           <div className={`${cardClass} p-6`}>
             <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-6">
-              <div>
-                <h2 className="text-lg font-bold text-gray-900">Groupe Innov</h2>
-                <p className="text-sm text-gray-500 mt-1">14 place Georges Pompidou</p>
-                <p className="text-sm text-gray-500">93160 Noisy le Grand</p>
-              </div>
+              <SocieteEntete />
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:w-auto">
                 <div>
                   <label className={labelClass}>Date d&apos;émission</label>
@@ -959,14 +968,12 @@ export default function NouveauDevisPage() {
                           </div>
                         </td>
                         <td className="px-2 py-3 align-top">
-                          <input
-                            type="number"
+                          <DecimalInput
                             min={0}
-                            step="0.01"
-                            value={ligne.quantite || ''}
-                            onChange={e => updateLigne(idx, 'quantite', e.target.value === '' ? 0 : parseFloat(e.target.value))}
-                            onBlur={e => { if (e.target.value === '') updateLigne(idx, 'quantite', 0); }}
-                            className="w-full bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-2 text-sm text-gray-900 text-center outline-none focus:bg-white focus:border-blue-400 focus:ring-1 focus:ring-blue-500/20 transition [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            maxDecimals={10}
+                            value={ligne.quantite}
+                            onChange={n => updateLigne(idx, 'quantite', n)}
+                            className="w-full bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-2 text-sm text-gray-900 text-center outline-none focus:bg-white focus:border-blue-400 focus:ring-1 focus:ring-blue-500/20 transition"
                           />
                         </td>
                         <td className="px-2 py-3 align-top">
@@ -981,15 +988,14 @@ export default function NouveauDevisPage() {
                           </select>
                         </td>
                         <td className="px-2 py-3 align-top">
-                          <input
-                            type="number"
+                          <DecimalInput
                             min={0}
-                            step="0.01"
-                            value={ligne.prix_unitaire_ht || ''}
-                            onChange={e => updateLigne(idx, 'prix_unitaire_ht', e.target.value === '' ? 0 : parseFloat(e.target.value))}
-                            onBlur={e => { if (e.target.value === '') updateLigne(idx, 'prix_unitaire_ht', 0); }}
-                            placeholder="0,00"
-                            className="w-full bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-2 text-sm text-gray-900 text-right outline-none focus:bg-white focus:border-blue-400 focus:ring-1 focus:ring-blue-500/20 transition [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                            maxDecimals={10}
+                            value={ligne.prix_unitaire_ht}
+                            onChange={n => updateLigne(idx, 'prix_unitaire_ht', n)}
+                            placeholder="0,0045"
+                            clearZeroOnFocus
+                            className="w-full bg-gray-50 border border-gray-200 rounded-lg px-2.5 py-2 text-sm text-gray-900 text-right outline-none focus:bg-white focus:border-blue-400 focus:ring-1 focus:ring-blue-500/20 transition"
                           />
                         </td>
                         <td className="px-2 py-3 align-top">
@@ -1027,7 +1033,7 @@ export default function NouveauDevisPage() {
                         </td>
                         <td className="px-3 py-3 align-top">
                           <p className="text-sm text-right font-semibold text-gray-900 py-2 whitespace-nowrap">
-                            {fmtNum(computed.montant_ht)} €
+                            {formatMontantLigne(computed.montant_ht)}
                           </p>
                         </td>
                         <td className="px-2 py-3 align-top">

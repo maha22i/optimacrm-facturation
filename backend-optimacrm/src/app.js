@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url';
 import swaggerUi from 'swagger-ui-express';
 import { swaggerSpec } from './config/swagger.js';
 import { errorHandler } from './middleware/errorHandler.js';
+import { isTenantPortalOrigin } from './config/clientPortal.js';
 import authRoutes from './modules/auth/auth.routes.js';
 import clientRoutes from './modules/clients/client.routes.js';
 import devisRoutes from './modules/devis/devis.routes.js';
@@ -26,6 +27,7 @@ import permissionsRoutes from './modules/permissions/permissions.routes.js';
 import parcMachineRoutes from './modules/parc-machines/parcMachine.routes.js';
 import importParcRoutes from './modules/import-parc/importParc.routes.js';
 import importRelevesCompteursRoutes from './modules/import-releves-compteurs/importRelevesCompteurs.routes.js';
+import relevesManuelsRoutes from './modules/releves-manuels/relevesManuels.routes.js';
 import factureRoutes from './modules/factures/facture.routes.js';
 import { authenticate } from './middleware/authenticate.js';
 import { tenantMiddleware } from './middleware/tenantContext.js';
@@ -45,6 +47,7 @@ import * as ticketController from './modules/tickets/ticket.controller.js';
 import planningRoutes from './modules/planning/planning.routes.js';
 import superAdminRoutes from './modules/super-admin/superAdmin.routes.js';
 import clientPortalRoutes from './modules/client-portal/clientPortal.routes.js';
+import clientPortalAdminRoutes from './modules/client-portal/clientPortal.admin.routes.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -64,7 +67,7 @@ const allowedOrigins = [
 
 app.use(cors({
   origin(origin, cb) {
-    if (!origin || allowedOrigins.filter(Boolean).includes(origin)) return cb(null, true);
+    if (!origin || allowedOrigins.filter(Boolean).includes(origin) || isTenantPortalOrigin(origin)) return cb(null, true);
     cb(new Error('Not allowed by CORS'));
   },
   credentials: true,
@@ -115,6 +118,7 @@ app.use('/api', (req, res, next) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/super-admin', superAdminRoutes);
 app.use('/api/clients', clientRoutes);
+app.use('/api/espace-client', clientPortalAdminRoutes);
 app.use('/api/devis', devisRoutes);
 app.use('/api/catalogue', catalogueRoutes);
 app.use('/api/champs-templates', champsTemplatesRoutes);
@@ -131,6 +135,7 @@ app.use('/api/permissions', permissionsRoutes);
 app.use('/api/parc-machines', parcMachineRoutes);
 app.use('/api/import/parc', importParcRoutes);
 app.use('/api/releves-compteurs/import', importRelevesCompteursRoutes);
+app.use('/api/releves-compteurs/manuel', relevesManuelsRoutes);
 app.get('/api/factures/:id/avoirs-possibles', authenticate, tenantMiddleware, checkPermission('factures_read'), avoirController.getAvoirsPossibles);
 app.get('/api/factures/:id/avoirs', authenticate, tenantMiddleware, checkPermission('factures_read'), avoirController.getAvoirsParFacture);
 app.use('/api/factures', factureRoutes);

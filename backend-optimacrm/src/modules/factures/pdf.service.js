@@ -1,7 +1,9 @@
 import { getFactureById } from './facture.service.js';
 import { query } from '../../config/database.js';
 import { bucket, isFirebaseReady } from '../../config/firebase.js';
-import puppeteer from 'puppeteer';
+import { renderPdf } from '../../utils/pdfBrowser.js';
+import { applyPdfTheme } from '../../utils/pdfTheme.js';
+import { formatMontantLigne } from '../../utils/numberParser.js';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -180,7 +182,7 @@ async function generateFactureHTML(facture, lignes, reglements, societe, logoBas
         <td style="padding:8px 10px;text-align:center;font-size:10px;vertical-align:top;border-bottom:1px solid #f3f0ff;color:#1a1a2e;">${isRegul ? '' : formatQte(l.quantite)}</td>
         <td style="padding:8px 10px;text-align:right;font-size:10px;vertical-align:top;border-bottom:1px solid #f3f0ff;color:#1a1a2e;">${isRegul ? '' : formatPU(l.prix_unitaire)}</td>
         <td style="padding:8px 10px;text-align:center;font-size:10px;vertical-align:top;border-bottom:1px solid #f3f0ff;">${remStr}</td>
-        <td style="padding:8px 10px;text-align:right;font-weight:600;font-size:10px;vertical-align:top;border-bottom:1px solid #f3f0ff;color:#1a1a2e;">${formatMontant(l.total_ht)}</td>
+        <td style="padding:8px 10px;text-align:right;font-weight:600;font-size:10px;vertical-align:top;border-bottom:1px solid #f3f0ff;color:#1a1a2e;">${formatMontantLigne(l.total_ht)}</td>
       </tr>`;
     });
     return html;
@@ -228,7 +230,7 @@ async function generateFactureHTML(facture, lignes, reglements, societe, logoBas
           <td style="padding:4px 8px;text-align:center;font-size:10px;color:#1a1a2e;width:10%;">${formatQte(l.quantite)}</td>
           <td style="padding:4px 8px;text-align:right;font-size:10px;color:#1a1a2e;width:15%;">${formatPU(l.prix_unitaire)}</td>
           <td style="padding:4px 8px;text-align:center;width:5%;">${remStr}</td>
-          <td style="padding:4px 8px;text-align:right;font-weight:600;font-size:10px;color:#1a1a2e;width:15%;">${formatMontant(l.total_ht)}</td>
+          <td style="padding:4px 8px;text-align:right;font-weight:600;font-size:10px;color:#1a1a2e;width:15%;">${formatMontantLigne(l.total_ht)}</td>
         </tr>`;
       }
       html += `</table></div>`;
@@ -432,15 +434,9 @@ async function generateFactureHTML(facture, lignes, reglements, societe, logoBas
   <table style="width:100%;margin-bottom:4mm;">
     <tr>
       <td style="width:48%;vertical-align:top;padding-right:4mm;">
-        <!-- FTC / ECT / TVA -->
-        <table style="font-size:9px;color:#4b5563;margin-bottom:4mm;">
-          ${parseFloat(f.frais_techniques) > 0 ? `<tr><td style="padding:2px 0;">FTC</td><td style="padding:2px 0 2px 10px;font-weight:600;color:#1a1a2e;">${formatMontant(f.frais_techniques)}</td></tr>` : ''}
-          ${parseFloat(f.eco_contribution) > 0 ? `<tr><td style="padding:2px 0;">ECT</td><td style="padding:2px 0 2px 10px;font-weight:600;color:#1a1a2e;">${formatMontant(f.eco_contribution)}</td></tr>` : ''}
-          <tr><td style="padding:2px 0;">Taux TVA</td><td style="padding:2px 0 2px 10px;font-weight:600;color:#1a1a2e;">${f.taux_tva || 20}%</td></tr>
-        </table>
         <!-- Domiciliation bancaire -->
         ${(s.iban || s.bic) ? `
-        <div style="border-top:1px solid #e5e7eb;padding-top:4mm;">
+        <div>
           <div style="font-weight:700;font-size:9px;color:#6B46C1;margin-bottom:4px;text-transform:uppercase;letter-spacing:0.3px;">Notre domiciliation :</div>
           <div style="font-size:9px;color:#4b5563;line-height:1.7;">
             ${s.banque_nom ? `<span style="font-weight:600;color:#1a1a2e;">${escapeHtml(s.banque_nom)}</span><br>` : ''}
@@ -456,6 +452,14 @@ async function generateFactureHTML(facture, lignes, reglements, societe, logoBas
             <td style="padding:6px 10px;color:#6b7280;">Hors Taxe</td>
             <td style="padding:6px 10px;text-align:right;font-weight:600;color:#1a1a2e;">${formatMontant(f.total_ht)}</td>
           </tr>
+          ${parseFloat(f.frais_techniques) > 0 && !lignes.some(l => l.reference === 'FTC') ? `<tr>
+            <td style="padding:6px 10px;color:#6b7280;">Frais techniques</td>
+            <td style="padding:6px 10px;text-align:right;color:#1a1a2e;">${formatMontant(f.frais_techniques)}</td>
+          </tr>` : ''}
+          ${parseFloat(f.eco_contribution) > 0 && !lignes.some(l => l.reference === 'ECT') ? `<tr>
+            <td style="padding:6px 10px;color:#6b7280;">Éco-contribution</td>
+            <td style="padding:6px 10px;text-align:right;color:#1a1a2e;">${formatMontant(f.eco_contribution)}</td>
+          </tr>` : ''}
           <tr style="background:#f9fafb;">
             <td style="padding:6px 10px;color:#6b7280;">TVA ${f.taux_tva || 20}%</td>
             <td style="padding:6px 10px;text-align:right;color:#1a1a2e;">${formatMontant(f.montant_tva)}</td>
@@ -500,38 +504,33 @@ async function generateFactureHTML(facture, lignes, reglements, societe, logoBas
 
 // ─── Génération PDF ──────────────────────────────────────────────────────────
 
-export async function generateFacturePdf(factureId) {
-  const factureData = await getFactureById(factureId);
+/**
+ * Société et logo communs à toutes les factures du tenant : à charger une
+ * fois puis passer à generateFacturePdf lors d'une génération en lot.
+ */
+export async function getFacturePdfContext() {
   const societe = await getSocieteConfig();
+  const logoBase64 = societe.logo_url ? await fetchLogoAsBase64(societe.logo_url) : null;
+  return { societe, logoBase64 };
+}
 
-  let logoBase64 = null;
-  if (societe.logo_url) {
-    logoBase64 = await fetchLogoAsBase64(societe.logo_url);
-  }
+export async function buildFacturePdfHtml(factureId, context) {
+  const factureData = await getFactureById(factureId);
+  const { societe, logoBase64 } = context || await getFacturePdfContext();
 
-  const html = await generateFactureHTML(
+  const html = applyPdfTheme(await generateFactureHTML(
     factureData,
     factureData.lignes || [],
     factureData.reglements || [],
     societe,
     logoBase64,
-  );
+  ), societe.couleur_principale);
 
-  let browser;
-  try {
-    browser = await puppeteer.launch({
-      headless: 'new',
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
-    });
-    const page = await browser.newPage();
-    await page.setContent(html, { waitUntil: 'networkidle0' });
-    const pdfBuffer = await page.pdf({
-      format: 'A4',
-      printBackground: true,
-      margin: { top: '0mm', right: '0mm', bottom: '0mm', left: '0mm' },
-    });
-    return { pdf: Buffer.from(pdfBuffer), html, facture: factureData };
-  } finally {
-    if (browser) await browser.close();
-  }
+  return { html, facture: factureData };
+}
+
+export async function generateFacturePdf(factureId, context) {
+  const { html, facture } = await buildFacturePdfHtml(factureId, context);
+  const pdf = await renderPdf(html);
+  return { pdf, html, facture };
 }

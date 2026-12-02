@@ -8,6 +8,8 @@ import { useRouter, usePathname, useSearchParams } from 'next/navigation';
 import { useEffect, useState, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import SuspendedScreen from '@/components/SuspendedScreen';
+import { UserAvatar } from '@/components/UserAvatar';
+import { MfaReminderBanner, MfaReminderModal } from '@/components/MfaReminder';
 
 import type { PermissionKey, ApiResponse, TicketStats, UserRole, AlertesRenouvellement } from '@/lib/types';
 
@@ -230,6 +232,7 @@ const NAV_ITEMS: NavItem[] = [
     ),
     children: [
       { label: 'Importer relevés', href: '/dashboard/parc-machines/import-releves', requiredPermission: 'parc_import', moduleKey: 'parc_machines' },
+      { label: 'Saisie manuelle relevés', href: '/dashboard/parc-machines/saisie-releves', requiredPermission: 'parc_import', moduleKey: 'parc_machines' },
       { label: 'Historique imports', href: '/dashboard/parc-machines/imports', requiredPermission: 'parc_read', moduleKey: 'parc_machines' },
     ],
   },
@@ -313,14 +316,6 @@ function resolveLogoUrl(url: string | null | undefined): string {
   return `${BACKEND_URL}${url}`;
 }
 
-function hexToRgb(hex: string): string {
-  const h = hex.replace('#', '');
-  const r = parseInt(h.substring(0, 2), 16);
-  const g = parseInt(h.substring(2, 4), 16);
-  const b = parseInt(h.substring(4, 6), 16);
-  return `${r} ${g} ${b}`;
-}
-
 const CLIENT_PORTAL_URL = process.env.NEXT_PUBLIC_CLIENT_PORTAL_URL || 'http://localhost:3002';
 
 function DashboardLayoutInner({ children }: { children: React.ReactNode }) {
@@ -341,14 +336,14 @@ function DashboardLayoutInner({ children }: { children: React.ReactNode }) {
 
   const fetchTicketsBadge = useCallback(async () => {
     try {
-      const res = await api.get<ApiResponse<TicketStats>>('/tickets/stats');
+      const res = await api.get<ApiResponse<TicketStats>>('/tickets/stats', { background: true });
       setTicketsNouveaux(res.data?.par_statut?.nouveau || 0);
     } catch { /* silently ignore */ }
   }, []);
 
   const fetchAlertes = useCallback(async () => {
     try {
-      const res = await api.get<ApiResponse<AlertesRenouvellement>>('/contrats/renouvellements/alertes');
+      const res = await api.get<ApiResponse<AlertesRenouvellement>>('/contrats/renouvellements/alertes', { background: true });
       setAlertes(res.data);
     } catch { /* silently ignore */ }
   }, []);
@@ -486,7 +481,6 @@ function DashboardLayoutInner({ children }: { children: React.ReactNode }) {
   if (!user) return null;
 
   const primaryColor = societeConfig?.couleur_principale || '#3b82f6';
-  const primaryRgb = hexToRgb(primaryColor);
 
   const showUsers = user.role === 'admin' || user.role === 'admin_technique';
   const rawNav: NavItem[] = [...NAV_ITEMS, ...(showUsers ? [ADMIN_NAV] : []), ESPACE_CLIENT_NAV, CHAMPS_PERSO_NAV, SETTINGS_NAV];
@@ -631,9 +625,7 @@ function DashboardLayoutInner({ children }: { children: React.ReactNode }) {
       <div className={`shrink-0 border-t border-white/10 ${sidebarCollapsed ? 'p-2' : 'p-3'}`}>
         <div className={`rounded-lg ${sidebarCollapsed ? 'p-1.5' : 'p-2.5'}`}>
           <div className={`flex items-center ${sidebarCollapsed ? 'justify-center' : 'gap-3'}`}>
-            <div className="h-8 w-8 rounded-lg bg-white/20 flex items-center justify-center text-white text-[11px] font-bold shrink-0 ring-2 ring-white/10">
-              {user.first_name[0]}{user.last_name[0]}
-            </div>
+            <UserAvatar firstName={user.first_name} lastName={user.last_name} tone="glass" />
             {!sidebarCollapsed && (
               <div className="flex-1 min-w-0">
                 <p className="text-[13px] font-semibold text-white truncate">{user.first_name} {user.last_name}</p>
@@ -781,9 +773,7 @@ function DashboardLayoutInner({ children }: { children: React.ReactNode }) {
                   onClick={() => setUserMenuOpen(!userMenuOpen)}
                   className="flex items-center gap-2.5 p-1.5 pr-3 rounded-lg hover:bg-gray-50 transition-all duration-200 cursor-pointer"
                 >
-                  <div className="h-8 w-8 rounded-lg flex items-center justify-center text-white text-[11px] font-bold" style={{ backgroundColor: primaryColor, boxShadow: `0 1px 3px rgb(${primaryRgb} / 0.2)` }}>
-                    {user.first_name[0]}{user.last_name[0]}
-                  </div>
+                  <UserAvatar firstName={user.first_name} lastName={user.last_name} color={primaryColor} />
                   <div className="text-left hidden sm:block">
                     <p className="text-[13px] font-semibold text-gray-800 leading-tight">{user.first_name} {user.last_name}</p>
                     <p className="text-[11px] text-gray-400 capitalize leading-tight">{{ admin: 'Admin', user: 'Utilisateur', admin_technique: 'Admin Technique', technicien: 'Technicien', super_admin: 'Super Admin', client: 'Client' }[user.role as string] || user.role}</p>
@@ -832,8 +822,10 @@ function DashboardLayoutInner({ children }: { children: React.ReactNode }) {
 
         {/* Page content */}
         <main className="min-w-0 flex-1 p-4 lg:p-6">
+          <MfaReminderBanner />
           {children}
         </main>
+        <MfaReminderModal />
       </div>
     </div>
   );

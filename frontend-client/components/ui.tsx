@@ -220,19 +220,19 @@ export function StatCard({
   label,
   value,
   icon,
-  accent = 'indigo',
+  accent = 'blue',
   cta = 'Voir le détail',
 }: {
   href: string;
   label: string;
   value: ReactNode;
   icon: ReactNode;
-  accent?: 'indigo' | 'fuchsia' | 'emerald' | 'amber';
+  accent?: 'blue' | 'cyan' | 'emerald' | 'amber';
   cta?: string;
 }) {
   const accents: Record<string, string> = {
-    indigo: `${BRAND_GRADIENT_DIAGONAL} ${BRAND_SHADOW_SM}`,
-    fuchsia: 'bg-gradient-to-br from-fuchsia-500 to-fuchsia-600 shadow-lg shadow-fuchsia-500/20',
+    blue: `${BRAND_GRADIENT_DIAGONAL} ${BRAND_SHADOW_SM}`,
+    cyan: 'bg-gradient-to-br from-cyan-500 to-teal-500 shadow-lg shadow-cyan-500/20',
     emerald: 'bg-gradient-to-br from-emerald-500 to-emerald-600 shadow-lg shadow-emerald-500/20',
     amber: 'bg-gradient-to-br from-amber-500 to-amber-600 shadow-lg shadow-amber-500/20',
   };

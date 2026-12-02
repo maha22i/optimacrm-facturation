@@ -1,10 +1,14 @@
 'use client';
 
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { MenuAction } from '@/components/MenuAction';
+import { clearDraft, getDraft, setDraft } from '@/lib/draft-store';
 import type { Client, PaginatedResponse, StatutClient } from '@/lib/types';
+import { ColumnPicker, isSameSelection } from '@/components/ColumnPicker';
+import { BASE_COLUMNS, CLIENT_COLUMN_GROUPS, DEFAULT_COLUMN_IDS, customFieldColumns } from './_components/clientColumns';
 
 const STATUTS: { label: string; value: StatutClient | ''; color: string; dot: string }[] = [
   { label: 'Tous', value: '', color: 'text-gray-700', dot: 'bg-gray-400' },
@@ -24,57 +28,12 @@ const TYPES_CONTRAT: { label: string; value: TypeContratFilter }[] = [
   { label: 'Sans contrat', value: 'sans_contrat' },
 ];
 
-const STATUT_CONFIG: Record<StatutClient, { label: string; bg: string; text: string; dot: string }> = {
-  ACTIF: { label: 'Actif', bg: 'bg-emerald-50', text: 'text-emerald-700', dot: 'bg-emerald-500' },
-  PROSPECT: { label: 'Prospect', bg: 'bg-blue-50', text: 'text-blue-700', dot: 'bg-blue-500' },
-  BLOQUE: { label: 'Bloqué', bg: 'bg-red-50', text: 'text-red-700', dot: 'bg-red-500' },
-  INACTIF: { label: 'Inactif', bg: 'bg-gray-100', text: 'text-gray-500', dot: 'bg-gray-400' },
-};
-
-const FORME_SHORT: Record<string, string> = {
-  SARL: 'SARL', SAS: 'SAS', EURL: 'EURL', SA: 'SA', SCI: 'SCI',
-  AUTO_ENTREPRENEUR: 'Auto-Entr.', ASSOCIATION: 'Asso.', AUTRE: 'Autre',
-};
-
-function StatusBadge({ statut }: { statut: StatutClient }) {
-  const cfg = STATUT_CONFIG[statut];
-  return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${cfg.bg} ${cfg.text}`}>
-      <span className={`h-1.5 w-1.5 rounded-full ${cfg.dot}`} />
-      {cfg.label}
-    </span>
-  );
-}
-
-function getInitials(name: string) {
-  return name.split(' ').map(w => w[0]).join('').substring(0, 2).toUpperCase();
-}
-
-const AVATAR_GRADIENTS = [
-  'from-blue-500 to-indigo-600',
-  'from-emerald-500 to-teal-600',
-  'from-amber-500 to-orange-600',
-  'from-purple-500 to-pink-600',
-  'from-cyan-500 to-blue-600',
-  'from-rose-500 to-red-600',
-];
-
-function getGradient(str: string) {
-  let h = 0;
-  for (let i = 0; i < str.length; i++) h = str.charCodeAt(i) + ((h << 5) - h);
-  return AVATAR_GRADIENTS[Math.abs(h) % AVATAR_GRADIENTS.length];
-}
-
 const SCROLL_STORAGE_KEY = 'clients-list-scroll';
+const COLUMNS_STORAGE_KEY = 'clients-list-columns';
 const nameCollator = new Intl.Collator('fr', { sensitivity: 'base' });
 
 function compareClients(a: Client, b: Client) {
   return nameCollator.compare((a.raison_sociale || '').trim(), (b.raison_sociale || '').trim()) || a.id - b.id;
-}
-
-function customFieldsPreview(client: Client) {
-  if (!Array.isArray(client.champs_personnalises)) return [];
-  return client.champs_personnalises.filter(c => c.label && c.valeur).slice(0, 2);
 }
 
 export default function ClientsPage() {
@@ -89,6 +48,22 @@ export default function ClientsPage() {
   const [loading, setLoading] = useState(true);
   const [searchDebounce, setSearchDebounce] = useState('');
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [visibleColumnIds, setVisibleColumnIds] = useState<string[]>(
+    () => getDraft<string[]>(COLUMNS_STORAGE_KEY) ?? DEFAULT_COLUMN_IDS,
+  );
+
+  const allColumns = useMemo(() => [...BASE_COLUMNS, ...customFieldColumns(clients)], [clients]);
+  const displayedColumns = useMemo(() => {
+    const visible = new Set(visibleColumnIds);
+    return allColumns.filter(col => col.locked || visible.has(col.id));
+  }, [allColumns, visibleColumnIds]);
+  const columnsCustomized = !isSameSelection(visibleColumnIds, DEFAULT_COLUMN_IDS);
+  const tableColSpan = displayedColumns.length + 2;
+
+  const changeColumns = (ids: string[]) => {
+    setVisibleColumnIds(ids);
+    setDraft(COLUMNS_STORAGE_KEY, ids);
+  };
 
   const [showExportModal, setShowExportModal] = useState(false);
   const [exportFormat, setExportFormat] = useState<'csv' | 'xlsx'>('xlsx');
@@ -107,6 +82,7 @@ export default function ClientsPage() {
 
   const isAdmin = user?.role === 'admin';
   const canDeleteClients = hasPermission('clients_delete');
+  const [actionsOpen, setActionsOpen] = useState(false);
   const DELETE_CONFIRM_PHRASE = 'SUPPRIMER TOUS LES CLIENTS';
 
   const handleDeleteAll = async () => {
@@ -179,15 +155,24 @@ export default function ClientsPage() {
   }, [fetchClients]);
 
   useEffect(() => {
+    if (!actionsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActionsOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [actionsOpen]);
+
+  useEffect(() => {
     if (loading || clients.length === 0) return;
-    const saved = sessionStorage.getItem(SCROLL_STORAGE_KEY);
-    if (saved === null) return;
-    sessionStorage.removeItem(SCROLL_STORAGE_KEY);
-    requestAnimationFrame(() => window.scrollTo(0, Number(saved) || 0));
+    const saved = getDraft<number>(SCROLL_STORAGE_KEY);
+    if (saved === undefined) return;
+    clearDraft(SCROLL_STORAGE_KEY);
+    requestAnimationFrame(() => window.scrollTo(0, saved));
   }, [loading, clients.length]);
 
   const openClient = (clientId: number) => {
-    sessionStorage.setItem(SCROLL_STORAGE_KEY, String(window.scrollY));
+    setDraft(SCROLL_STORAGE_KEY, window.scrollY);
     router.push(`/dashboard/clients/${clientId}`);
   };
 
@@ -289,34 +274,74 @@ export default function ClientsPage() {
             <p className="mt-0.5 text-sm text-gray-500">Gérez vos clients et prospects</p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => fetchClients()}
-            className="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-sm font-medium text-gray-600 hover:bg-gray-50 hover:border-gray-300 shadow-sm transition-all cursor-pointer"
-          >
-            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182" />
-            </svg>
-            Actualiser
-          </button>
-          <button
-            onClick={() => router.push('/dashboard/clients/import')}
-            className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-sm font-medium text-blue-700 hover:bg-blue-100 hover:border-blue-300 shadow-sm transition-all cursor-pointer"
-          >
-            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5" />
-            </svg>
-            Importer
-          </button>
-          <button
-            onClick={() => router.push('/dashboard/clients/nouveau')}
-            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-blue-500/25 hover:shadow-blue-500/40 hover:from-blue-700 hover:to-indigo-700 transition-all cursor-pointer"
-          >
-            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-            </svg>
-            Nouveau client
-          </button>
+        <div className="relative">
+          <div className="inline-flex items-stretch rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 shadow-lg shadow-blue-500/25">
+            <button
+              type="button"
+              onClick={() => router.push('/dashboard/clients/nouveau')}
+              className="inline-flex items-center gap-2 rounded-l-xl px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10 transition cursor-pointer"
+            >
+              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+              </svg>
+              Nouveau client
+            </button>
+            <button
+              type="button"
+              aria-label="Autres actions"
+              aria-haspopup="menu"
+              aria-expanded={actionsOpen}
+              onClick={() => setActionsOpen((open) => !open)}
+              className="inline-flex items-center rounded-r-xl border-l border-white/20 px-2.5 text-white hover:bg-white/10 transition cursor-pointer"
+            >
+              <svg className={`h-4 w-4 transition-transform ${actionsOpen ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" strokeWidth={2.25} stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" />
+              </svg>
+            </button>
+          </div>
+
+          {actionsOpen && (
+            <>
+              <div className="fixed inset-0 z-20" onClick={() => setActionsOpen(false)} />
+              <div role="menu" className="absolute right-0 z-30 mt-2 w-72 origin-top-right rounded-2xl border border-gray-100 bg-white p-1.5 shadow-xl shadow-gray-900/10">
+                <p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-gray-400">Actions</p>
+                <MenuAction
+                  tone="bg-slate-100 text-slate-600"
+                  title="Exporter"
+                  hint="CSV ou Excel"
+                  icon={<path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" />}
+                  onClick={() => { setActionsOpen(false); setShowExportModal(true); }}
+                />
+                <MenuAction
+                  tone="bg-blue-50 text-blue-600"
+                  title="Importer"
+                  hint="Fichier de clients"
+                  icon={<path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5" />}
+                  onClick={() => { setActionsOpen(false); router.push('/dashboard/clients/import'); }}
+                />
+                <MenuAction
+                  tone="bg-slate-100 text-slate-600"
+                  title="Actualiser"
+                  hint="Recharger la liste"
+                  icon={<path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182" />}
+                  onClick={() => { setActionsOpen(false); fetchClients(); }}
+                />
+                {isAdmin && canDeleteClients && total > 0 && (
+                  <>
+                    <div className="mx-2 my-1.5 h-px bg-gray-100" />
+                    <MenuAction
+                      tone="bg-red-50 text-red-600"
+                      title="Supprimer tout"
+                      hint="Action irréversible"
+                      danger
+                      icon={<path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />}
+                      onClick={() => { setActionsOpen(false); setDeleteStep(1); }}
+                    />
+                  </>
+                )}
+              </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -430,34 +455,20 @@ export default function ClientsPage() {
             </svg>
           </div>
 
-          {/* Export + Delete All */}
-          <div className="flex items-center gap-2 ml-auto">
-            {isAdmin && canDeleteClients && total > 0 && (
-              <button
-                onClick={() => setDeleteStep(1)}
-                className="inline-flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-sm font-medium text-red-600 hover:bg-red-100 hover:border-red-300 transition cursor-pointer"
-              >
-                <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />
-                </svg>
-                Supprimer tout
-              </button>
-            )}
-            <button
-              onClick={() => setShowExportModal(true)}
-              className="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-sm font-medium text-gray-600 hover:bg-gray-50 hover:border-gray-300 transition cursor-pointer"
-            >
-              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" />
-              </svg>
-              Exporter
-            </button>
+          <div className="lg:ml-auto">
+            <ColumnPicker
+              columns={allColumns}
+              groups={CLIENT_COLUMN_GROUPS}
+              visibleIds={visibleColumnIds}
+              defaultIds={DEFAULT_COLUMN_IDS}
+              onChange={changeColumns}
+            />
           </div>
         </div>
 
         {/* Active filter chips */}
-        {(statutFilter || typeContratFilter || search) && (
-          <div className="flex items-center gap-2 mt-3 pt-3 border-t border-gray-100">
+        {(statutFilter || typeContratFilter || search || columnsCustomized) && (
+          <div className="flex flex-wrap items-center gap-2 mt-3 pt-3 border-t border-gray-100">
             <span className="text-xs text-gray-400 font-medium">Filtres actifs :</span>
             {search && (
               <span className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700">
@@ -489,7 +500,17 @@ export default function ClientsPage() {
                 </button>
               </span>
             )}
-            <button onClick={() => { setSearch(''); setStatutFilter(''); setTypeContratFilter(''); }} className="text-xs text-gray-400 hover:text-gray-600 font-medium ml-1 cursor-pointer">
+            {columnsCustomized && (
+              <span className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700">
+                Colonnes personnalisées ({displayedColumns.length})
+                <button onClick={() => changeColumns(DEFAULT_COLUMN_IDS)} className="hover:text-indigo-900 cursor-pointer" title="Revenir aux colonnes par défaut">
+                  <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18 18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              </span>
+            )}
+            <button onClick={() => { setSearch(''); setStatutFilter(''); setTypeContratFilter(''); changeColumns(DEFAULT_COLUMN_IDS); }} className="text-xs text-gray-400 hover:text-gray-600 font-medium ml-1 cursor-pointer">
               Tout effacer
             </button>
           </div>
@@ -522,20 +543,18 @@ export default function ClientsPage() {
                     className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                   />
                 </th>
-                <th className="px-4 py-3.5 text-left text-[11px] font-bold text-gray-500 uppercase tracking-wider">ID</th>
-                <th className="px-4 py-3.5 text-left text-[11px] font-bold text-gray-500 uppercase tracking-wider">Raison sociale</th>
-                <th className="px-4 py-3.5 text-left text-[11px] font-bold text-gray-500 uppercase tracking-wider">Contact</th>
-                <th className="px-4 py-3.5 text-left text-[11px] font-bold text-gray-500 uppercase tracking-wider">Coordonnées</th>
-                <th className="px-4 py-3.5 text-left text-[11px] font-bold text-gray-500 uppercase tracking-wider">Champs perso</th>
-                <th className="px-4 py-3.5 text-left text-[11px] font-bold text-gray-500 uppercase tracking-wider">Statut</th>
-                <th className="px-4 py-3.5 text-left text-[11px] font-bold text-gray-500 uppercase tracking-wider">Créé le</th>
+                {displayedColumns.map(col => (
+                  <th key={col.id} className="whitespace-nowrap px-4 py-3.5 text-left text-[11px] font-bold text-gray-500 uppercase tracking-wider">
+                    {col.label}
+                  </th>
+                ))}
                 <th className="px-4 py-3.5 text-center text-[11px] font-bold text-gray-500 uppercase tracking-wider">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-50">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="py-20 text-center">
+                  <td colSpan={tableColSpan} className="py-20 text-center">
                     <div className="flex flex-col items-center gap-3">
                       <div className="animate-spin h-8 w-8 border-[3px] border-blue-600 border-t-transparent rounded-full" />
                       <p className="text-sm text-gray-400">Chargement des clients...</p>
@@ -544,7 +563,7 @@ export default function ClientsPage() {
                 </tr>
               ) : clients.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-20 text-center">
+                  <td colSpan={tableColSpan} className="py-20 text-center">
                     <div className="flex flex-col items-center gap-4">
                       <div className="h-24 w-24 rounded-3xl bg-gradient-to-br from-blue-50 to-indigo-100 flex items-center justify-center">
                         <svg className="h-12 w-12 text-blue-300" fill="none" viewBox="0 0 24 24" strokeWidth={1} stroke="currentColor">
@@ -588,56 +607,11 @@ export default function ClientsPage() {
                       className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                     />
                   </td>
-                  <td className="px-4 py-3.5">
-                    <span className="text-xs font-bold text-gray-400 font-mono">{client.numero_client}</span>
-                  </td>
-                  <td className="max-w-[240px] px-4 py-3 xl:max-w-xs">
-                    <div className="flex items-center gap-3">
-                      <div className={`h-9 w-9 rounded-xl bg-gradient-to-br ${getGradient(client.raison_sociale)} flex items-center justify-center text-white text-[11px] font-bold shadow-sm shrink-0`}>
-                        {getInitials(client.raison_sociale)}
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-gray-900 truncate group-hover:text-blue-700 transition-colors">{client.raison_sociale}</p>
-                        <p className="text-[11px] text-gray-400">{FORME_SHORT[client.forme_juridique] || client.forme_juridique}</p>
-                      </div>
-                    </div>
-                  </td>
-                  <td className="px-4 py-3.5">
-                    <p className="text-sm text-gray-700 truncate max-w-[140px]">{client.email_principal}</p>
-                  </td>
-                  <td className="px-4 py-3.5">
-                    <div className="flex items-center gap-1.5">
-                      {client.telephone_principal ? (
-                        <>
-                          <svg className="h-3.5 w-3.5 text-gray-400 shrink-0" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 6.75c0 8.284 6.716 15 15 15h2.25a2.25 2.25 0 0 0 2.25-2.25v-1.372c0-.516-.351-.966-.852-1.091l-4.423-1.106c-.44-.11-.902.055-1.173.417l-.97 1.293c-.282.376-.769.542-1.21.38a12.035 12.035 0 0 1-7.143-7.143c-.162-.441.004-.928.38-1.21l1.293-.97c.363-.271.527-.734.417-1.173L6.963 3.102a1.125 1.125 0 0 0-1.091-.852H4.5A2.25 2.25 0 0 0 2.25 4.5v2.25Z" />
-                          </svg>
-                          <span className="text-sm text-gray-600">{client.telephone_principal}</span>
-                        </>
-                      ) : (
-                        <span className="text-xs text-gray-300">—</span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-4 py-3">
-                    {customFieldsPreview(client).length > 0 ? (
-                      <div className="flex max-w-[180px] flex-wrap gap-1.5">
-                        {customFieldsPreview(client).map((champ, idx) => (
-                          <span key={`${champ.label}-${idx}`} className="rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700">
-                            {champ.label}: {champ.valeur}
-                          </span>
-                        ))}
-                      </div>
-                    ) : (
-                      <span className="text-xs text-gray-300">—</span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3.5">
-                    <StatusBadge statut={client.statut} />
-                  </td>
-                  <td className="whitespace-nowrap px-4 py-3">
-                    <span className="text-xs text-gray-400">{new Date(client.created_at).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' })}</span>
-                  </td>
+                  {displayedColumns.map(col => (
+                    <td key={col.id} className={col.cellClassName ?? 'px-4 py-3.5'}>
+                      {col.render(client)}
+                    </td>
+                  ))}
                   <td className="px-4 py-3.5">
                     <div className="flex items-center justify-center gap-1">
                       <button

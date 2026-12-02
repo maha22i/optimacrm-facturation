@@ -1,0 +1,64 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# Portail client — un sous-domaine par tenant : <slug>.client.optimacrm.fr
+#
+# Le frontend déduit le tenant de l'adresse (en-tête Host) : un nouveau tenant
+# n'exige aucune modification ici, son portail répond dès sa création.
+#
+# Prérequis (une seule fois) :
+#   • DNS : enregistrement A  *.client.optimacrm.fr → IP du serveur
+#   • Certificat wildcard, validation DNS obligatoire (http-01 ne couvre pas
+#     les wildcards). Le DNS Hostinger n'ayant pas de plugin certbot, la
+#     validation est manuelle, via /etc/letsencrypt/client-wildcard-auth.sh
+#     (procédure de renouvellement en tête de ce script) :
+#       certbot certonly --manual --preferred-challenges dns \
+#               --manual-auth-hook /etc/letsencrypt/client-wildcard-auth.sh \
+#               --cert-name client.optimacrm.fr -d '*.client.optimacrm.fr'
+#
+# Seuls /api/client/ et /uploads/ sont proxifiés, comme sur le vhost
+# historique clientgroupinnov.optimacrm.fr, conservé tel quel.
+# ─────────────────────────────────────────────────────────────────────────────
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name *.client.optimacrm.fr;
+
+    ssl_certificate /etc/letsencrypt/live/client.optimacrm.fr/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/client.optimacrm.fr/privkey.pem;
+    include /etc/letsencrypt/options-ssl-nginx.conf;
+    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
+
+    client_max_body_size 25M;
+    client_body_timeout 120s;
+    client_header_timeout 120s;
+
+    access_log /var/log/nginx/facturation-client.access.log;
+    error_log  /var/log/nginx/facturation-client.error.log;
+
+    location /api/client/ {
+        proxy_pass http://127.0.0.1:8401;
+        include /etc/nginx/snippets/facturation-proxy.conf;
+
+        proxy_connect_timeout 60s;
+        proxy_send_timeout    300s;
+        proxy_read_timeout    300s;
+    }
+
+    # Logos et documents référencés en chemin relatif par resolveAssetUrl().
+    location /uploads/ {
+        proxy_pass http://127.0.0.1:8401;
+        include /etc/nginx/snippets/facturation-proxy.conf;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:8403;
+        include /etc/nginx/snippets/facturation-proxy.conf;
+    }
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name *.client.optimacrm.fr;
+
+    return 301 https://$host$request_uri;
+}

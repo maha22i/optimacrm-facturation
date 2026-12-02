@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { MenuAction } from '@/components/MenuAction';
 import type { CatalogueProduit, Fournisseur, ApiResponse, PaginatedResponse } from '@/lib/types';
 
 function Toast({ message, type, onClose }: { message: string; type: 'success' | 'error'; onClose: () => void }) {
@@ -71,6 +72,7 @@ export default function CataloguePage() {
 
   const isAdmin = user?.role === 'admin';
   const canDeleteCatalogue = hasPermission('catalogue_delete');
+  const [actionsOpen, setActionsOpen] = useState(false);
   const DELETE_ALL_PHRASE = 'SUPPRIMER TOUT LE CATALOGUE';
 
   const handleDeleteAll = async () => {
@@ -149,6 +151,15 @@ export default function CataloguePage() {
   useEffect(() => { fetchCategories(); fetchFournisseurs(); }, [fetchCategories, fetchFournisseurs]);
   useEffect(() => { fetchProduits(); }, [fetchProduits]);
 
+  useEffect(() => {
+    if (!actionsOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActionsOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [actionsOpen]);
+
   const handleExport = async () => {
     setExporting(true);
     setExportError('');
@@ -211,49 +222,74 @@ export default function CataloguePage() {
             <p className="mt-0.5 text-sm text-gray-500">Gérez vos produits et services · {total} produit{total > 1 ? 's' : ''} au total</p>
           </div>
         </div>
-        <div className="flex items-center gap-2 flex-wrap shrink-0">
-          {isAdmin && canDeleteCatalogue && total > 0 && (
+        <div className="relative">
+          <div className="inline-flex items-stretch rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 shadow-lg shadow-blue-500/25">
             <button
-              onClick={() => setDeleteAllStep(1)}
-              title="Supprimer tout le catalogue"
-              className="inline-flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-sm font-medium text-red-600 hover:bg-red-100 hover:border-red-300 transition cursor-pointer"
+              type="button"
+              onClick={() => router.push('/dashboard/catalogue/nouveau')}
+              className="inline-flex items-center gap-2 rounded-l-xl px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10 transition cursor-pointer"
             >
-              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" /></svg>
-              <span className="hidden xl:inline">Supprimer tout</span>
+              <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+              </svg>
+              Nouveau produit/service
             </button>
+            <button
+              type="button"
+              aria-label="Autres actions"
+              aria-haspopup="menu"
+              aria-expanded={actionsOpen}
+              onClick={() => setActionsOpen((open) => !open)}
+              className="inline-flex items-center rounded-r-xl border-l border-white/20 px-2.5 text-white hover:bg-white/10 transition cursor-pointer"
+            >
+              <svg className={`h-4 w-4 transition-transform ${actionsOpen ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" strokeWidth={2.25} stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" />
+              </svg>
+            </button>
+          </div>
+
+          {actionsOpen && (
+            <>
+              <div className="fixed inset-0 z-20" onClick={() => setActionsOpen(false)} />
+              <div role="menu" className="absolute right-0 z-30 mt-2 w-72 origin-top-right rounded-2xl border border-gray-100 bg-white p-1.5 shadow-xl shadow-gray-900/10">
+                <p className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-gray-400">Actions</p>
+                <MenuAction
+                  tone="bg-slate-100 text-slate-600"
+                  title="Exporter"
+                  hint="CSV ou Excel"
+                  icon={<path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" />}
+                  onClick={() => { setActionsOpen(false); setShowExportModal(true); }}
+                />
+                <MenuAction
+                  tone="bg-slate-100 text-slate-600"
+                  title="Importer"
+                  hint="Fichier de produits"
+                  icon={<path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5" />}
+                  onClick={() => { setActionsOpen(false); router.push('/dashboard/catalogue/import'); }}
+                />
+                <MenuAction
+                  tone="bg-slate-100 text-slate-600"
+                  title="Actualiser"
+                  hint="Recharger la liste"
+                  icon={<path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182" />}
+                  onClick={() => { setActionsOpen(false); fetchProduits(); }}
+                />
+                {isAdmin && canDeleteCatalogue && total > 0 && (
+                  <>
+                    <div className="mx-2 my-1.5 h-px bg-gray-100" />
+                    <MenuAction
+                      tone="bg-red-50 text-red-600"
+                      title="Supprimer tout"
+                      hint="Action irréversible"
+                      danger
+                      icon={<path strokeLinecap="round" strokeLinejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" />}
+                      onClick={() => { setActionsOpen(false); setDeleteAllStep(1); }}
+                    />
+                  </>
+                )}
+              </div>
+            </>
           )}
-          <button
-            onClick={() => setShowExportModal(true)}
-            title="Exporter"
-            className="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm font-medium text-gray-600 hover:bg-gray-50 hover:border-gray-300 shadow-sm transition cursor-pointer"
-          >
-            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" /></svg>
-            <span className="hidden xl:inline">Exporter</span>
-          </button>
-          <button
-            onClick={() => fetchProduits()}
-            title="Actualiser"
-            className="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm font-medium text-gray-600 hover:bg-gray-50 hover:border-gray-300 shadow-sm transition cursor-pointer"
-          >
-            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182" /></svg>
-            <span className="hidden xl:inline">Actualiser</span>
-          </button>
-          <button
-            onClick={() => router.push('/dashboard/catalogue/import')}
-            title="Importer"
-            className="inline-flex items-center gap-2 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm font-medium text-gray-600 hover:bg-gray-50 hover:border-gray-300 shadow-sm transition cursor-pointer"
-          >
-            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5m-13.5-9L12 3m0 0 4.5 4.5M12 3v13.5" /></svg>
-            <span className="hidden xl:inline">Importer</span>
-          </button>
-          <button
-            onClick={() => router.push('/dashboard/catalogue/nouveau')}
-            title="Nouveau produit/service"
-            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 px-3 xl:px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-blue-500/25 hover:shadow-blue-500/40 hover:from-blue-700 hover:to-indigo-700 transition-all cursor-pointer"
-          >
-            <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" strokeWidth={2.5} stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>
-            <span className="hidden xl:inline">Nouveau produit/service</span>
-          </button>
         </div>
       </div>
 

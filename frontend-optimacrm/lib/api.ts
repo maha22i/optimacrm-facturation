@@ -39,8 +39,27 @@ function isTenantSuspendedResponse(status: number, message: unknown): boolean {
   return status === 403 && message === TENANT_SUSPENDED_MESSAGE;
 }
 
+// ── Session expirée ──────────────────────────────────────────────────────────
+// Un 401 sur une route authentifiée signifie que le serveur a fermé la
+// session (inactivité, durée maximale) : auth-context.tsx écoute cet event
+// pour déconnecter l'interface. Les routes d'auth publiques renvoient 401
+// pour de simples identifiants invalides, elles sont donc exclues.
+export const SESSION_EXPIRED_EVENT = 'session-expired';
+const PUBLIC_AUTH_PATHS = ['/auth/login', '/auth/register', '/auth/logout', '/auth/reset-password'];
+
+function handleUnauthorized(path: string, status: number) {
+  if (status !== 401 || typeof window === 'undefined') return;
+  if (PUBLIC_AUTH_PATHS.some((p) => path.startsWith(p))) return;
+  window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+}
+
+export interface RequestOptions {
+  // Appel automatique (polling) : ne prolonge pas la session côté serveur.
+  background?: boolean;
+}
+
 class ApiClient {
-  private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  private async request<T>(path: string, options: RequestInit = {}, { background }: RequestOptions = {}): Promise<T> {
     // Exception : /auth/logout n'est pas derrière `authenticate` côté backend
     // (on doit pouvoir se déconnecter même bloqué) — on le laisse toujours
     // passer pour que le cookie soit bien nettoyé côté serveur.
@@ -53,6 +72,7 @@ class ApiClient {
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
+        ...(background && { 'X-Background-Request': '1' }),
         ...options.headers,
       },
     });
@@ -63,18 +83,19 @@ class ApiClient {
       if (isTenantSuspendedResponse(res.status, data.message)) {
         markTenantSuspended();
       }
+      handleUnauthorized(path, res.status);
       throw new ApiError(data.message || 'An error occurred', res.status);
     }
 
     return data;
   }
 
-  get<T>(path: string) {
-    return this.request<T>(path);
+  get<T>(path: string, opts?: RequestOptions) {
+    return this.request<T>(path, {}, opts);
   }
 
-  post<T>(path: string, body: unknown) {
-    return this.request<T>(path, { method: 'POST', body: JSON.stringify(body) });
+  post<T>(path: string, body: unknown, opts?: RequestOptions) {
+    return this.request<T>(path, { method: 'POST', body: JSON.stringify(body) }, opts);
   }
 
   put<T>(path: string, body: unknown) {
@@ -99,6 +120,7 @@ class ApiClient {
       if (isTenantSuspendedResponse(res.status, err.message)) {
         markTenantSuspended();
       }
+      handleUnauthorized(path, res.status);
       throw new ApiError(err.message || 'Erreur lors du téléchargement', res.status);
     }
     const disposition = res.headers.get('Content-Disposition') || '';
@@ -128,6 +150,7 @@ class ApiClient {
       if (isTenantSuspendedResponse(res.status, data.message)) {
         markTenantSuspended();
       }
+      handleUnauthorized(path, res.status);
       throw new ApiError(data.message || 'An error occurred', res.status);
     }
     return data;

@@ -1,4 +1,7 @@
-const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api/client';
+// Relative par défaut : chaque portail (un sous-domaine par tenant) appelle
+// l'API sur sa propre adresse, où la session est posée. nginx la relaie en
+// production, next.config.ts en développement.
+const API_URL = process.env.NEXT_PUBLIC_API_URL || '/api/client';
 const API_ORIGIN = API_URL.replace(/\/api\/client\/?$/, '');
 
 /** Résout une URL d'asset (ex: logo société) potentiellement relative au backend. */
@@ -27,6 +30,18 @@ function markTenantSuspended() {
   }
 }
 
+// Un 401 sur une route authentifiée = session fermée par le serveur.
+// auth-context.tsx écoute cet event ; les routes d'auth publiques renvoient
+// 401 pour de simples identifiants invalides et sont donc exclues.
+export const SESSION_EXPIRED_EVENT = 'session-expired';
+const PUBLIC_AUTH_PATHS = ['/auth/login', '/auth/logout', '/auth/forgot-password', '/auth/reset-password', '/auth/profile', '/auth/change-password'];
+
+function handleUnauthorized(path: string, status: number) {
+  if (status !== 401 || typeof window === 'undefined') return;
+  if (PUBLIC_AUTH_PATHS.some((p) => path.startsWith(p))) return;
+  window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+}
+
 class ApiClient {
   private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
     if (tenantSuspended && path !== '/auth/logout') {
@@ -48,6 +63,7 @@ class ApiClient {
       if (res.status === 403 && data.message === TENANT_SUSPENDED_MESSAGE) {
         markTenantSuspended();
       }
+      handleUnauthorized(path, res.status);
       throw new ApiError(data.message || 'Une erreur est survenue', res.status);
     }
 
@@ -72,6 +88,7 @@ class ApiClient {
     const res = await fetch(`${API_URL}${path}`, { credentials: 'include' });
     if (!res.ok) {
       const err = await res.json().catch(() => ({ message: 'Erreur de téléchargement' }));
+      handleUnauthorized(path, res.status);
       throw new ApiError(err.message, res.status);
     }
     const blob = await res.blob();
